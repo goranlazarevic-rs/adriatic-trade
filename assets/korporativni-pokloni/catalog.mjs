@@ -67,9 +67,9 @@ export const packages = [
   {
     id: 'P08', name: 'Inspiracija za svaki dan', calendar: true, mug: true,
     category: 'Kancelarijski paket',
-    subtitle: 'Šolja za pauzu, rokovnik i stoni kalendar za svakodnevne planove.',
-    items: ['Brendirana keramička šolja, 300 ml', 'Brendirani stoni kalendar 2027', 'Brendirani rokovnik', 'Reel Chocolate čokolada'],
-    short: 'Šolja · stoni kalendar 2027 · rokovnik · čokolada',
+    subtitle: 'Šolja za pauzu, notes MEMENTO A5 i stoni kalendar za svakodnevne planove.',
+    items: ['Brendirana keramička šolja, 300 ml', 'Brendirani stoni kalendar 2027', 'Brendirani notes MEMENTO A5', 'Reel Chocolate čokolada'],
+    short: 'Šolja · stoni kalendar 2027 · MEMENTO A5 · čokolada',
   },
 ];
 
@@ -85,5 +85,5 @@ export const smallPackages = [
 export const singles = [
   { id: 'S01', name: 'Stoni kalendar 2027', desc: 'Spiralni kalendar sa naslovnom stranom i sadržajem u vizuelnom identitetu kompanije.', image: 'poklon-1.webp' },
   { id: 'S02', name: 'Brendirana šolja', desc: 'JAVA SUBLI sa plutanim dnom ili BLACK BERRY u dve varijante.', image: 'solja-java.webp', mug: true },
-  { id: 'S03', name: 'Rokovnik i MARGO olovka', desc: 'Rokovnik i metalna hemijska olovka sa usklađenim brendiranjem.', image: 'poklon-3.webp' },
+  { id: 'S03', name: 'MEMENTO A5 i MARGO olovka', desc: 'Notes sa tekstilnim koricama, elastičnom trakom i 192 strane sa linijama na krem papiru, uz metalnu hemijsku olovku MARGO.', image: 'poklon-3.webp' },
 ];
