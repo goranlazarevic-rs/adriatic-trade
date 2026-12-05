@@ -26,3 +26,13 @@ dialog{border:1px solid #7b6846;padding:0;max-width:980px;width:92vw;max-height:
 .mug-card p{color:var(--muted);margin:0 0 10px;font-size:14px}
 .detail-info #see-models{display:inline-flex;align-items:center}
 @media(max-width:640px){.mug-grid{grid-template-columns:1fr;gap:30px}.mug-card img{max-width:350px}.hero-actions{flex-wrap:wrap}}
+
+.calendar-preview{margin-top:52px;padding-top:36px;border-top:1px solid var(--line)}
+.calendar-preview h3{font-size:clamp(27px,4vw,38px)}
+.calendar-preview p{max-width:710px;color:var(--muted);margin:14px 0 25px}
+.calendar-sheets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.calendar-sheets figure{min-width:0;margin:0}
+.calendar-sheets img{display:block;width:100%;height:auto;border:1px solid var(--line)}
+.calendar-sheets figcaption{margin:10px 0 0;color:var(--muted);font-size:14px}
+.calendar-preview>a{display:inline-flex;align-items:center;margin-top:20px}
+@media(max-width:760px){.calendar-sheets{grid-template-columns:1fr}}

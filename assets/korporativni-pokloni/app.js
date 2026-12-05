@@ -73,6 +73,7 @@ $('#singles').innerHTML = singles.map(item => `
       ${item.mug
         ? '<a class="detail-button" href="#solje">Pogledaj modele</a>'
         : `<button class="detail-button" data-add="${item.id}">Dodaj u upit +</button>`}
+      ${item.id === 'S01' ? '<a class="detail-button" href="#kalendar">Pogledaj primer</a>' : ''}
     </div>
   </article>`).join('');
 
