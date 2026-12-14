@@ -53,6 +53,17 @@ try{
    assert.equal(await page.locator('[data-add-cart="'+sku+'"]').innerText(),'Nema na stanju');
   }
 
+  h.sql.exec("UPDATE checkout_stock SET remaining=10 WHERE sku='10306'");
+  await page.evaluate(()=>localStorage.setItem('at_cart',JSON.stringify({'10306':9})));
+  await page.goto(local+'/korpa.html');
+  await page.getByText(/Webshop prima porudžbine do 5 kg soli/).waitFor();
+  assert.equal(await page.locator('a[href="/checkout.html"]').count(),0);
+  await page.goto(local+'/checkout.html');
+  await page.getByText(/Webshop prima porudžbine do 5 kg soli/).waitFor();
+  assert.equal(await page.locator('[data-order-form]').isVisible(),false);
+  await page.evaluate(()=>localStorage.removeItem('at_cart'));
+  h.sql.exec("UPDATE checkout_stock SET remaining=1 WHERE sku='10306'");
+
   await page.goto(local+'/proizvodi/cvet-soli-100g.html');
   const add=page.locator(width===390?'[data-mobile-add="10086"]':'[data-add-cart="10086"]');
   await add.click();
@@ -65,16 +76,24 @@ try{
   await page.getByText('Prilagodite količinu ili uklonite nedostupne stavke iz korpe.').waitFor();
   assert.equal(await page.locator('a[href="/checkout.html"]').count(),0);
   await page.locator('[data-remove="PKT-PROBA"]').click();
+  await page.locator('[data-cart-summary]').getByText('450 RSD',{exact:true}).waitFor();
+  assert.equal(await page.locator('.free-progress,.smart-topup').count(),0);
   await page.getByRole('link',{name:'Nastavi na poručivanje'}).click();
   const form=page.locator('[data-order-form]');
   await form.waitFor();
+  await page.locator('[data-checkout-summary]').getByText('450 RSD',{exact:true}).waitFor();
+  assert.equal(await page.locator('[data-checkout-summary] .order-total span').last().innerText(),
+   new Intl.NumberFormat('sr-RS').format(2149)+' RSD');
   for(const [field,value] of Object.entries({'Ime':'Test','Prezime':'Kupac','email':'test@example.com','Telefon':'060000000','Adresa':'Test 1','Postanski broj':'21000','Mesto':'Novi Sad'})){
    await form.locator('[name="'+field+'"]').fill(value);
   }
   await form.getByRole('checkbox').check();
   await form.locator('[data-order-submit]').click();
   await page.waitForURL('**/hvala.html?order=*');
-  assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM orders').get().n,1);
+  const orders=h.sql.prepare('SELECT shipping,total FROM orders').all();
+  assert.equal(orders.length,1);
+  assert.equal(orders[0].shipping,450);
+  assert.equal(orders[0].total,2149);
   assert.equal(h.state.emails.length,2);
 
   await page.goto(local+'/proizvodi.html');

@@ -2,26 +2,31 @@ const PRODUCTS = {
   "10086": {
     name: "Cvet soli - natron kesa 100 g",
     price: 600,
+    netGrams: 100,
     detail: "100 g"
   },
   "10012": {
     name: "Cvet soli - kutija sa plutanim poklopcem 125 g",
     price: 800,
+    netGrams: 125,
     detail: "125 g"
   },
   "10306": {
     name: "BIO nerafinisana sitna morska so 600 g ZIP",
     price: 299,
+    netGrams: 600,
     detail: "600 g ZIP"
   },
   "10307": {
     name: "BIO nerafinisana krupna morska so 600 g ZIP",
     price: 299,
+    netGrams: 600,
     detail: "600 g ZIP"
   },
   "10240": {
     name: "BIO nerafinisana sitna morska so 500 g - kutija sa poklopcem",
     price: 550,
+    netGrams: 500,
     detail: "500 g"
   },
   "PKT-PROBA": {
@@ -66,8 +71,10 @@ function currentProductPrice(sku, date = new Date()) {
 const BUSINESS_EMAIL = "info@adriatictrade.rs";
 const WEBSHOP_EMAIL = "webshop@adriatictrade.rs";
 const FROM_EMAIL = "Adriatic Trade <porudzbine@orders.adriatictrade.rs>";
-const FREE_SHIPPING = 3500;
-const SHIPPING_FEE = 420;
+const COURIER_SHIPPING_FEE = 450;
+const MAX_SHIPMENT_NET_GRAMS = 5000;
+const LEGACY_COURIER_SHIPPING_FEE = 420;
+const SAVED_SHIPPING_AMOUNTS_CENTS = [0, LEGACY_COURIER_SHIPPING_FEE * 100, COURIER_SHIPPING_FEE * 100];
 const MAX_ITEMS = 20;
 const LEGAL_NOTICE_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obavestenje-prodaja-na-daljinu.pdf";
 const WITHDRAWAL_FORM_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obrazac-odustanak.pdf";
@@ -122,7 +129,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.14.0",
+        version: "4.14.1",
         firstSaleFiscal: firstSaleEnabled(env),
         fiscalReview: FISCAL_REVIEW_VERSION,
         paymentQr: "retail-221-v1",
@@ -262,12 +269,18 @@ async function handleCreateOrder(request, env, origin) {
   let stored = false;
   let emailState = { business: false, customer: false };
   try {
+    const assortment=checkoutAssortment(env);
     const admission = await acceptOrder(env.DB, order, async()=>{
+      if (assortment && order.items.some(({sku})=>!assortment.has(sku))) return {status:409,body:{
+        code:'PRODUCT_UNAVAILABLE',error:'Jedan ili više proizvoda više nisu u ponudi za poručivanje. Izmenite korpu.'}};
+      const netGrams=stockRequirements(order.items).reduce((sum,{sku,qty})=>sum+PRODUCTS[sku].netGrams*qty,0);
+      if (netGrams>MAX_SHIPMENT_NET_GRAMS) return {status:400,body:{code:'SHIPMENT_WEIGHT_LIMIT',
+        error:'Webshop prima porudžbine do 5 kg soli. Smanjite količinu u korpi ili nas kontaktirajte za veću porudžbinu.'}};
       order.securityFlags = [...new Set([
         ...getClientRiskFlags(validation.data.customer.email, body?.security?.startedAt),
         ...await getVelocityRiskFlags(env.DB, validation.data.customer.email, validation.data.customer.phone)
       ])];
-    }, checkoutAssortment(env));
+    });
     if (admission.rejection) return json({ok:false,...admission.rejection.body},admission.rejection.status,origin);
     order = admission.order;
     duplicate = admission.duplicate;
@@ -1117,7 +1130,9 @@ async function publicAvailability(env, origin) {
     const stock=new Map(JSON.parse(row.stock).map(({sku,remaining})=>[sku,remaining]));
     const products=Object.fromEntries([...assortment].map(sku=>[sku,row.mode==='open'
       ?Math.min(stock.get(sku)??0,MAX_ORDER_QUANTITY_PER_SKU):0]));
-    return json({ok:true,mode:row.mode,products},200,origin);
+    const shipping={fee:COURIER_SHIPPING_FEE,maxNetGrams:MAX_SHIPMENT_NET_GRAMS,
+      netGramsBySku:Object.fromEntries([...assortment].map(sku=>[sku,PRODUCTS[sku].netGrams]))};
+    return json({ok:true,mode:row.mode,products,shipping},200,origin);
   } catch {
     return intakeError(origin);
   }
@@ -1267,12 +1282,11 @@ async function admitOrder(db, order) {
 
 // Replays always use the accepted snapshot, including its prices and package
 // contents. No retry re-debits quotas or rebuilds a previously accepted order.
-async function acceptOrder(db, order, beforeAdmission=async()=>{}, assortment=null) {
+async function acceptOrder(db, order, beforeAdmission=async()=>{}) {
   let existing = await getOrderBySubmissionId(db, order.submissionId);
   if (!existing) {
-    if (assortment && order.items.some(({sku})=>!assortment.has(sku))) return {rejection:{status:409,body:{
-      code:'PRODUCT_UNAVAILABLE',error:'Jedan ili više proizvoda više nisu u ponudi za poručivanje. Izmenite korpu.'}}};
-    await beforeAdmission();
+    const rejection=await beforeAdmission();
+    if (rejection) return {rejection};
     try { await admitOrder(db, order); }
     catch (error) {
       existing = await getOrderBySubmissionId(db, order.submissionId);
@@ -2050,7 +2064,7 @@ function validateOrder(body) {
   };
 }
 
-function buildOrder(data) {
+function buildOrder(data, shipping=COURIER_SHIPPING_FEE) {
   const items = data.items.map(({ sku, qty }) => {
     const p = PRODUCTS[sku];
     const unitPrice = currentProductPrice(sku);
@@ -2066,7 +2080,6 @@ function buildOrder(data) {
   });
 
   const goodsTotal = items.reduce((sum, x) => sum + x.lineTotal, 0);
-  const shipping = goodsTotal >= FREE_SHIPPING ? 0 : SHIPPING_FEE;
 
   return {
     id: makeOrderId(data.submissionId),
@@ -2437,7 +2450,7 @@ function mmBuildPlan(order,day=belgradeDateKey()) {
   }
   mmDemand(units<=20 && mmCents(order.goodsTotal)===goods,'GOODS_TOTAL_MISMATCH');
   const shipping=mmCents(order.shipping),total=mmCents(order.total);
-  mmDemand([0,42000].includes(shipping) && total===goods+shipping && total<=20000000,'ORDER_TOTAL_MISMATCH');
+  mmDemand(SAVED_SHIPPING_AMOUNTS_CENTS.includes(shipping) && total===goods+shipping && total<=20000000,'ORDER_TOTAL_MISMATCH');
   if(shipping)row('DOSTAVA',1,shipping);
   mmDemand(rows.reduce((s,r)=>s+mmCents(r.Value),0)===total,'ALLOCATION_MISMATCH');
   const payload={Status:'O',InvoiceType:'R',PricesOnInvoice:'D',DocumentNumbering:{ID:77630},Customer:{ID:9775669},Employee:{ID:408672},Currency:{ID:2},
@@ -2719,7 +2732,8 @@ function mmProbeOrder(scenario) {
   const validation=validateOrder({submissionId:id,customer:{firstName:'API proba',lastName:scenario,email:'minimax-test@example.invalid',phone:'0600000000'},
     delivery:{method:'Dostava na adresu',address:'Test 1',postalCode:'21208',city:'Sremska Kamenica',note:'Sintetička proba; ne slati.'},items:MM_PROBE_CARTS[scenario]});
   mmDemand(validation.ok,'INVALID_PROBE_CART');
-  return {...buildOrder(validation.data),id,payment:'TEST_BANK_TRANSFER'};
+  const shipping=scenario==='BESPLATNA'?0:LEGACY_COURIER_SHIPPING_FEE;
+  return {...buildOrder(validation.data,shipping),id,payment:'TEST_BANK_TRANSFER'};
 }
 async function mmHandleProbeOrder(request,env,url,origin) {
   if(!await mmStagingEnabled(env))return json({ok:false,error:'Not found'},404,origin);
@@ -2852,7 +2866,7 @@ function firstSaleInvoiceRows(order) {
       }
     }else add(item.sku,item.qty,unit);
   }
-  const shipping=mmCents(order.shipping);mmDemand(goods===mmCents(order.goodsTotal)&&[0,42000].includes(shipping)&&goods+shipping===mmCents(order.total),'INVALID_FISCAL_PREPARATION');
+  const shipping=mmCents(order.shipping);mmDemand(goods===mmCents(order.goodsTotal)&&SAVED_SHIPPING_AMOUNTS_CENTS.includes(shipping)&&goods+shipping===mmCents(order.total),'INVALID_FISCAL_PREPARATION');
   if(shipping)add('DOSTAVA',1,shipping);
   mmDemand(rows.reduce((sum,r)=>sum+mmCents(r.value),0)===mmCents(order.total),'INVALID_FISCAL_PREPARATION');return rows;
 }

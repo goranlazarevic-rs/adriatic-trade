@@ -1,6 +1,6 @@
 # Prva prodaja — kandidat 4.12.0
 
-Ovo je spisak za pregled i odobrenje, a ne potvrda spremnosti ili produkciona objava. Stari v3.2 spisak sa FormSubmit i dostavom 390/2500 je zastareo. Važeće cene dostave su 420 RSD / besplatno od robe 3500 RSD.
+Ovo je spisak za pregled i odobrenje, a ne potvrda spremnosti ili produkciona objava. Stari v3.2 spisak sa FormSubmit i dostavom 390/2500 je zastareo. Početna kurirska tarifa webshopa je 450 RSD za porudžbine do 5 kg neto mase soli.
 
 ## Prvi operativni režim
 
@@ -27,7 +27,7 @@ Aktuelne potvrde i otvorene stavke od 3.11: [docs/FIRST-SALE-READINESS.md](docs/
 - [ ] Aktivna prava Minimax fiskalna blagajna/numeracija, sertifikat i poslovni prostor; za prodaju isključena Obuka. Probni API nacrti nisu stvarni računi kupaca.
 - [ ] Pre isključivanja Obuke zaustavljen probni API za nacrte, ne samo probni prijem. Sedam sintetičkih nacrta ostaje neizdato; staging workflow se ne pokreće ponovo nad numeracijom koja je prešla u redovan rad.
 - [ ] Potvrđen fiskalni način plaćanja za pouzeće i dogovorenu bezgotovinsku naplatu. Uplata pre isporuke zahteva odgovarajući avansni/konačni postupak. TEST_BANK_TRANSFER nije produkciono mapiranje.
-- [ ] Izabran kurir; ugovoreni preuzimanje, težina, cena, pouzeće, prenos novca i povrat. Cena webshopa 420 RSD nije dokaz ugovorene kurirske cene.
+- [ ] Izabran kurir; ugovoreni preuzimanje, težina, cena, pouzeće, prenos novca i povrat. Ponuda X Expressa je 450 RSD do 5 kg. Pred otvaranje potvrditi obračun mase sa ambalažom i konačne troškove pouzeća i povrata.
 - [ ] Potvrđene ograničene početne slobodne webshop kvote svih pet SKU, uključujući nule. Minimax stanje se ne prepisuje automatski preko preostale kvote.
 
 ## Posebno odobrena objava
