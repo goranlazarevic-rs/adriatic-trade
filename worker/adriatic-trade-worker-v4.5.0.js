@@ -122,7 +122,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.13.0",
+        version: "4.14.0",
         firstSaleFiscal: firstSaleEnabled(env),
         fiscalReview: FISCAL_REVIEW_VERSION,
         paymentQr: "retail-221-v1",
@@ -141,6 +141,11 @@ export default {
       const siteKey = clean(env.TURNSTILE_SITE_KEY, 100);
       if (!siteKey) return json({ ok: false, error: "Zaštita porudžbine nije podešena." }, 503, origin);
       return json({ ok: true, turnstileSiteKey: siteKey }, 200, origin);
+    }
+
+    if (request.method === "GET" && url.pathname === "/availability") {
+      if (origin && !ALLOWED_ORIGINS.has(origin)) return json({ok:false},403,origin);
+      return publicAvailability(env,origin);
     }
 
     if (url.pathname === "/inquiry/config" && request.method === "GET") {
@@ -262,7 +267,7 @@ async function handleCreateOrder(request, env, origin) {
         ...getClientRiskFlags(validation.data.customer.email, body?.security?.startedAt),
         ...await getVelocityRiskFlags(env.DB, validation.data.customer.email, validation.data.customer.phone)
       ])];
-    });
+    }, checkoutAssortment(env));
     if (admission.rejection) return json({ok:false,...admission.rejection.body},admission.rejection.status,origin);
     order = admission.order;
     duplicate = admission.duplicate;
@@ -1092,6 +1097,31 @@ const BUNDLE_COMPONENTS = {
 const PHYSICAL_SKUS = Object.keys(PRODUCTS).filter(sku=>!Object.hasOwn(BUNDLE_COMPONENTS,sku));
 const MAX_QUOTA = 10000;
 const MAX_QUOTA_INCREASE = 100;
+const MAX_ORDER_QUANTITY_PER_SKU = 10;
+
+function checkoutAssortment(env) {
+  if (env.CHECKOUT_SKUS === undefined) return null;
+  const skus=env.CHECKOUT_SKUS.split(',').map(sku=>sku.trim());
+  if (skus.some(sku=>!PHYSICAL_SKUS.includes(sku))) throw Error('Invalid checkout assortment');
+  return new Set(skus);
+}
+
+async function publicAvailability(env, origin) {
+  try {
+    const assortment=checkoutAssortment(env) ?? PHYSICAL_SKUS;
+    const row=await env.DB.prepare(`SELECT mode,
+      (SELECT json_group_array(json_object('sku',sku,'remaining',remaining))
+        FROM checkout_stock WHERE state='available' AND remaining>0) stock
+      FROM checkout_intake WHERE id=1 AND EXISTS(SELECT 1 FROM checkout_control WHERE id=1)`).first();
+    if (!row || !['open','paused'].includes(row.mode)) return intakeError(origin);
+    const stock=new Map(JSON.parse(row.stock).map(({sku,remaining})=>[sku,remaining]));
+    const products=Object.fromEntries([...assortment].map(sku=>[sku,row.mode==='open'
+      ?Math.min(stock.get(sku)??0,MAX_ORDER_QUANTITY_PER_SKU):0]));
+    return json({ok:true,mode:row.mode,products},200,origin);
+  } catch {
+    return intakeError(origin);
+  }
+}
 
 // One SQLite statement supplies a coherent snapshot even while orders arrive.
 // Missing migration/control/gate is an error, never an implicit open state.
@@ -1237,9 +1267,11 @@ async function admitOrder(db, order) {
 
 // Replays always use the accepted snapshot, including its prices and package
 // contents. No retry re-debits quotas or rebuilds a previously accepted order.
-async function acceptOrder(db, order, beforeAdmission=async()=>{}) {
+async function acceptOrder(db, order, beforeAdmission=async()=>{}, assortment=null) {
   let existing = await getOrderBySubmissionId(db, order.submissionId);
   if (!existing) {
+    if (assortment && order.items.some(({sku})=>!assortment.has(sku))) return {rejection:{status:409,body:{
+      code:'PRODUCT_UNAVAILABLE',error:'Jedan ili više proizvoda više nisu u ponudi za poručivanje. Izmenite korpu.'}}};
     await beforeAdmission();
     try { await admitOrder(db, order); }
     catch (error) {
@@ -1995,12 +2027,12 @@ function validateOrder(body) {
     const sku = clean(raw?.sku, 30);
     const qty = Number(raw?.qty);
     if (!Object.hasOwn(PRODUCTS,sku)) return fail("Korpa sadrži nepoznat proizvod.");
-    if (!Number.isInteger(qty) || qty < 1 || qty > 10) return fail("Količina proizvoda nije ispravna.");
+    if (!Number.isInteger(qty) || qty < 1 || qty > MAX_ORDER_QUANTITY_PER_SKU) return fail("Količina proizvoda nije ispravna.");
     merged.set(sku, (merged.get(sku) || 0) + qty);
   }
 
   for (const qty of merged.values()) {
-    if (qty > 10) return fail("Količina proizvoda nije ispravna.");
+    if (qty > MAX_ORDER_QUANTITY_PER_SKU) return fail("Količina proizvoda nije ispravna.");
   }
 
   const items = [...merged.entries()].map(([sku, qty]) => ({ sku, qty }));
