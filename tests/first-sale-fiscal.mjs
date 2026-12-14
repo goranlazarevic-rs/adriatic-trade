@@ -152,6 +152,12 @@ test('preparation does not reprice a saved promotional individual item',()=>{
   const h=harness(),rows=h.ctx.firstSaleInvoiceRows({items:[{sku:'10240',qty:1,unitPrice:499,lineTotal:499}],goodsTotal:499,shipping:420,total:919});
   assert.equal(rows[0].price,499);assert.equal(rows[0].value,499);
 });
+test('new courier shipping is prepared as a 450 RSD fiscal line',()=>{
+  const h=harness(),rows=h.ctx.firstSaleInvoiceRows({items:[{sku:'10306',qty:1,unitPrice:299,lineTotal:299}],goodsTotal:299,shipping:450,total:749});
+  assert.equal(rows[1].sku,'DOSTAVA');
+  assert.equal(rows[1].price,450);
+  assert.equal(rows[1].value,450);
+});
 
 for(const [name,change] of [
   ['missing portal result',f=>f.delete('portalChecked')],['unchecked original',f=>f.set('originalUnchanged','no')],

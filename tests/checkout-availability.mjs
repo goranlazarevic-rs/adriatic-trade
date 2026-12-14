@@ -35,11 +35,29 @@ test('public availability shows only the checkout assortment and the current ord
  const response=await publicStatus();
  assert.equal(response.status,200);
  assert.equal(response.headers.get('Cache-Control'),'no-store');
- assert.deepEqual(await response.json(),{ok:true,mode:'open',products:{10086:0,10012:2,10306:10}});
+ const shipping={fee:450,maxNetGrams:5000,netGramsBySku:{10086:100,10012:125,10306:600}};
+ assert.deepEqual(await response.json(),{ok:true,mode:'open',products:{10086:0,10012:2,10306:10},shipping});
  assert.equal((await call(h,body([{sku:'10012',qty:2}]))).status,201);
  assert.equal((await (await publicStatus()).json()).products['10012'],0);
  h.sql.exec("UPDATE checkout_intake SET mode='paused'");
- assert.deepEqual(await (await publicStatus()).json(),{ok:true,mode:'paused',products:{10086:0,10012:0,10306:0}});
+ assert.deepEqual(await (await publicStatus()).json(),{ok:true,mode:'paused',products:{10086:0,10012:0,10306:0},shipping});
+});
+
+test('courier checkout charges 450 RSD at exactly 5 kg and rejects heavier baskets before stock or email',async()=>{
+ const h=setup();h.ctx.env.CHECKOUT_SKUS=launchSkus;
+ const items=[{sku:'10306',qty:8},{sku:'10086',qty:2}];
+ const tooHeavy=await call(h,body([...items,{sku:'10012',qty:1}], 'weight-over-limit-0001'));
+ assert.equal(tooHeavy.status,400);
+ assert.equal((await tooHeavy.json()).code,'SHIPMENT_WEIGHT_LIMIT');
+ assert.equal(remaining(h),20);noAcceptance(h);
+ const accepted=await call(h,body(items,'weight-exact-limit-0002'));
+ assert.equal(accepted.status,201);
+ const received=await accepted.json();
+ assert.equal(received.goodsTotal,3592);
+ assert.equal(received.shipping,450);
+ assert.equal(received.total,4042);
+ assert.equal(remaining(h),12);
+ assert.ok(h.state.emails.every(email=>email.html.includes('450')));
 });
 
 test('a limited assortment blocks prior cart SKUs and preserves accepted package submissions',async()=>{
@@ -73,7 +91,7 @@ test('paused or missing gate, migration, binding and database failure never acce
 });
 test('available product accepted at boundary; quota, order and audit committed once; browser stock/price ignored',async()=>{
  const h=setup({quantity:2}),b=body([{sku:'10306',qty:2,remaining:999,unitPrice:1}]);b.stock=999;b.salesEnabled=true;
- const r=await call(h,b);assert.equal(r.status,201);assert.equal((await r.json()).total,1018);assert.equal(remaining(h),0);assert.equal(count(h),1);
+ const r=await call(h,b);assert.equal(r.status,201);assert.equal((await r.json()).total,1048);assert.equal(remaining(h),0);assert.equal(count(h),1);
  assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM checkout_admissions').get().n,1);assert.equal(h.sql.prepare("SELECT COUNT(*) n FROM order_events WHERE event_type='created'").get().n,1);assert.equal(h.state.emails.length,2);
  const [business,customer]=h.state.emails;
  assert.deepEqual(business.to,['webshop@adriatictrade.rs']);assert.equal(business.reply_to,b.customer.email);
@@ -116,7 +134,7 @@ test('same ID with changed items or customer is a conflict; saved totals survive
  const h=setup(),b=body();assert.equal((await call(h,b)).status,201);
  for(const change of [b=>b.items[0].qty=2,b=>b.customer.email='other@example.com',b=>b.delivery.note='changed']){const changed=structuredClone(b);change(changed);const r=await call(h,changed);assert.equal(r.status,409);assert.equal((await r.json()).code,'SUBMISSION_CONFLICT');}
  vm.runInContext('PRODUCTS["10306"].price=999',h.ctx);
- const retry=await call(h,b);assert.equal(retry.status,200);assert.equal((await retry.json()).total,719);
+ const retry=await call(h,b);assert.equal(retry.status,200);assert.equal((await retry.json()).total,749);
  assert.equal(remaining(h),19);assert.equal(h.state.emails.length,2);
 });
 test('gate or quantity changed immediately before commit is checked again inside the transaction',async()=>{

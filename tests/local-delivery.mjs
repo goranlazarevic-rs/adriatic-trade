@@ -114,7 +114,7 @@ regression('local delivery cannot use courier shipment or export to bypass bank 
   const list=await(await h.ctx.run(new Request('https://test/admin/orders?attention=export',{headers}))).json();assert.equal(list.orders.length,0);
   const exported=await(await h.ctx.run(new Request('https://test/admin/courier-exports',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({requestId:'11111111-1111-4111-8111-111111111111'})}))).json();assert.equal(exported.batch.order_count,0);
 });
-regression('courier COD stays 420 RSD with ordinary confirmation and no NBS calls',async()=>{
+regression('courier COD retains the stored legacy 420 RSD tariff with ordinary confirmation and no NBS calls',async()=>{
   const h=harness(),id=await h.add(undefined,{local:false});assert.equal((await h.call(id,'confirm',{})).status,200);
   const o=await h.get(id);assert.equal(o.payment,'Pouzećem');assert.equal(o.shipping,420);assert.equal(o.total,1018);assert.equal(h.state.qrRequests.length,0);assert.match(h.state.emails[0].html,/Plaćanje ostaje/);
   assert.equal((await h.call(id,'local-payment',{method:'ips'})).status,409);
