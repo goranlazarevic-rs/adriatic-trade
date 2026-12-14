@@ -1,5 +1,8 @@
-const SALES_PAUSED=true;
-const STOCK_NOTICE='Nema na stanju / Uskoro dostupno';
+const STOCK_NOTICE='Nema na stanju';
+const SALES_NOTICE='Poručivanje je privremeno pauzirano.';
+const STOCK_CHECK_FAILED='Trenutno ne možemo da proverimo dostupnost. Osvežite stranicu i pokušajte ponovo.';
+let salesMode='loading';
+let checkoutLimits={};
 const PRODUCTS={
  '10086':{sku:'10086',slug:'cvet-soli-100g',name:'Cvet soli - natron kesa 100 g',shortName:'Cvet soli 100 g',price:600,img:'/assets/img/products/cvet-soli-100g.png'},
  '10012':{sku:'10012',slug:'cvet-soli-125g',name:'Cvet soli - kutija sa plutanim poklopcem 125 g',shortName:'Cvet soli 125 g',price:800,img:'/assets/img/products/cvet-soli-125g.png'},
@@ -100,25 +103,48 @@ function applyPromoDisplay(){
    const jsonLd=document.querySelector(`[data-product-jsonld="${sku}"]`);
    if(jsonLd){try{const data=JSON.parse(jsonLd.textContent);if(data.offers){data.offers.price=String(price);if(active)data.offers.priceValidUntil='2026-10-26';else delete data.offers.priceValidUntil}jsonLd.textContent=JSON.stringify(data)}catch(e){}}
  })
- const bundleValues={
-   'PKT-GURMAN':{regular:PRODUCTS['10240'].price+PRODUCTS['10306'].price+PRODUCTS['10307'].price+PRODUCTS['10086'].price,offer:PRODUCTS['PKT-GURMAN'].price},
-   'PKT-KOMPLET':{regular:PRODUCTS['10240'].price+PRODUCTS['10012'].price+PRODUCTS['10086'].price,offer:PRODUCTS['PKT-KOMPLET'].price}
- };
- Object.entries(bundleValues).forEach(([sku,v])=>{
-   document.querySelectorAll(`[data-bundle-regular="${sku}"]`).forEach(el=>el.textContent=fmt(v.regular));
-   document.querySelectorAll(`[data-bundle-saving="${sku}"]`).forEach(el=>el.textContent=`Ušteda ${fmt(v.regular-v.offer)} • besplatna dostava od 3.500 RSD`);
- });
 }
 applyScheduledPrices();
-const ORDER_ENDPOINT="https://adriatic-trade-orders.lakifinance.workers.dev/order";
+const WORKER_ENDPOINT='https://adriatic-trade-orders.lakifinance.workers.dev';
+const ORDER_ENDPOINT=WORKER_ENDPOINT+'/order';
+async function loadCheckoutAvailability(){
+ try{
+   const res=await fetch(WORKER_ENDPOINT+'/availability',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(5000)});
+   const data=await res.json();
+   if(!res.ok||data.ok!==true||!['open','paused'].includes(data.mode)||!data.products||Array.isArray(data.products)||typeof data.products!=='object')throw Error('Availability');
+   checkoutLimits=data.products;
+   salesMode=data.mode;
+ }catch{salesMode='unavailable'}
+}
+function stockLimit(sku){
+ const limit=checkoutLimits[sku];
+ return salesMode==='open'&&Number.isSafeInteger(limit)&&limit>0?limit:0;
+}
+function stockCaption(sku){
+ if(!Object.hasOwn(checkoutLimits,sku)&&salesMode==='paused')return STOCK_NOTICE;
+ if(salesMode==='paused')return 'Poručivanje je pauzirano';
+ if(salesMode==='unavailable')return 'Dostupnost nije potvrđena';
+ return STOCK_NOTICE;
+}
 const fmt=n=>new Intl.NumberFormat('sr-RS',{minimumFractionDigits:0,maximumFractionDigits:0}).format(n)+' RSD';
-const getCart=()=>{try{return JSON.parse(localStorage.getItem('at_cart')||'{}')}catch(e){return {}}};
+const getCart=()=>{
+ try{
+   const saved=JSON.parse(localStorage.getItem('at_cart')||'{}');
+   return Object.fromEntries(Object.entries(saved).filter(([sku,qty])=>Object.hasOwn(PRODUCTS,sku)&&Number.isSafeInteger(qty)&&qty>0));
+ }catch{return {}}
+};
 const saveCart=c=>{localStorage.setItem('at_cart',JSON.stringify(c));updateCartCount();updateProductQuantityControls()};
 const cartTotal=c=>Object.entries(c).reduce((s,[sku,q])=>s+(PRODUCTS[sku]?.price||0)*q,0);
 const getsFreeShipping=c=>cartTotal(c)>=FREE_SHIPPING;
 function updateCartCount(){const c=getCart();const n=Object.values(c).reduce((a,b)=>a+b,0);document.querySelectorAll('[data-cart-count]').forEach(x=>{x.textContent=n;x.classList.toggle('is-empty',n===0)});document.querySelectorAll('.mobile-cart-link').forEach(a=>a.setAttribute('aria-label',n?`Korpa, ${n} proizvoda`:'Korpa'))}
 function setCartQuantity(sku,qty){const c=getCart();if(qty>0)c[sku]=qty;else delete c[sku];saveCart(c)}
-function changeCartQuantity(sku,delta,source='quantity_control'){if(SALES_PAUSED&&delta>0)return;const c=getCart(),current=Number(c[sku])||0,next=Math.max(0,current+delta);if(delta>0)trackAddToCart(sku,Math.min(delta,next-current)||1,source);else if(delta<0&&current>0)trackRemoveFromCart(sku,Math.min(Math.abs(delta),current),source);setCartQuantity(sku,next)}
+function changeCartQuantity(sku,delta,source='quantity_control'){
+ const c=getCart(),current=Number(c[sku])||0,next=Math.max(0,current+delta);
+ if(delta>0&&next>stockLimit(sku))return;
+ if(delta>0)trackAddToCart(sku,next-current,source);
+ else if(current>0)trackRemoveFromCart(sku,current-next,source);
+ setCartQuantity(sku,next);
+}
 function inlineQtyControlHtml(sku){const p=PRODUCTS[sku];return `<div class="inline-cart-control hidden" data-inline-cart="${sku}" aria-label="Količina ${p?.name||sku} u korpi"><span class="inline-cart-label">U korpi</span><div class="inline-cart-stepper"><button type="button" data-inline-minus="${sku}" aria-label="Smanji količinu ${p?.name||'stavke'}">−</button><strong data-inline-qty="${sku}" aria-live="polite">1</strong><button type="button" data-inline-plus="${sku}" aria-label="Povećaj količinu ${p?.name||'stavke'}">+</button></div></div>`}
 function bindProductQuantityControls(){
  document.querySelectorAll('[data-add-cart]').forEach(button=>{
@@ -130,28 +156,33 @@ function bindProductQuantityControls(){
  updateProductQuantityControls();
 }
 function updateProductQuantityControls(){
- if(SALES_PAUSED){document.querySelectorAll('[data-add-cart],[data-mobile-add]').forEach(b=>{b.disabled=true;b.textContent=STOCK_NOTICE;b.classList.remove('hidden')});document.querySelectorAll('[data-inline-cart],[data-mobile-cart]').forEach(b=>b.classList.add('hidden'));return;}
  const c=getCart();
- document.querySelectorAll('[data-add-cart]').forEach(button=>{
-   const sku=button.dataset.addCart;if(!PRODUCTS[sku])return;
-   const qty=Number(c[sku])||0,control=button.parentElement?.querySelector(`[data-inline-cart="${sku}"]`);
-   button.classList.toggle('hidden',qty>0);if(control){control.classList.toggle('hidden',qty<=0);const value=control.querySelector(`[data-inline-qty="${sku}"]`);if(value)value.textContent=qty}
- });
- document.querySelectorAll('[data-mobile-add]').forEach(button=>{
-   const sku=button.dataset.mobileAdd,qty=Number(c[sku])||0,control=button.parentElement?.querySelector(`[data-mobile-cart="${sku}"]`);
-   button.classList.toggle('hidden',qty>0);if(control){control.classList.toggle('hidden',qty<=0);const value=control.querySelector(`[data-mobile-qty="${sku}"]`);if(value)value.textContent=qty}
+ document.querySelectorAll('[data-add-cart],[data-mobile-add]').forEach(button=>{
+   const sku=button.dataset.addCart||button.dataset.mobileAdd;
+   const type=button.hasAttribute('data-mobile-add')?'mobile':'inline';
+   const limit=stockLimit(sku),qty=Number(c[sku])||0;
+   const inCart=limit>0&&qty>0;
+   button.disabled=limit===0;
+   button.textContent=limit?'Dodaj u korpu':stockCaption(sku);
+   button.classList.toggle('hidden',inCart);
+   const control=button.parentElement?.querySelector(`[data-${type}-cart="${sku}"]`);
+   if(control){
+     control.classList.toggle('hidden',!inCart);
+     control.querySelector(`[data-${type}-qty="${sku}"]`).textContent=qty;
+     control.querySelector(`[data-${type}-plus="${sku}"]`).disabled=qty>=limit;
+   }
  });
 }
-function addToCart(sku,qty=1,source='product'){if(SALES_PAUSED)return;const c=getCart();c[sku]=(c[sku]||0)+qty;saveCart(c);trackAddToCart(sku,qty,source);const t=cartTotal(c),remain=Math.max(0,FREE_SHIPPING-t);showToast(t>=FREE_SHIPPING?'Dodato u korpu. Ostvarili ste besplatnu dostavu.':`Dodato u korpu. Još ${fmt(remain)} do besplatne dostave.`)}
+function addToCart(sku,qty=1,source='product'){const c=getCart(),next=(Number(c[sku])||0)+qty;if(next>stockLimit(sku))return;setCartQuantity(sku,next);trackAddToCart(sku,qty,source);const t=cartTotal(getCart()),remain=Math.max(0,FREE_SHIPPING-t);showToast(t>=FREE_SHIPPING?'Dodato u korpu. Ostvarili ste besplatnu dostavu.':`Dodato u korpu. Još ${fmt(remain)} do besplatne dostave.`)}
 function showToast(msg){let t=document.querySelector('.toast');if(!t){t=document.createElement('div');t.className='toast';Object.assign(t.style,{position:'fixed',right:'20px',bottom:'20px',zIndex:100,background:'#0e3f67',color:'#fff',padding:'13px 18px',borderRadius:'14px',boxShadow:'0 14px 35px rgba(0,0,0,.2)',fontWeight:'750'});document.body.appendChild(t)}t.innerHTML=`${msg} <a href="/korpa.html">Otvori korpu →</a>`;t.style.display='block';clearTimeout(window.__toast);window.__toast=setTimeout(()=>t.style.display='none',2200)}
 function bindAddButtons(){document.querySelectorAll('[data-add-cart]').forEach(b=>b.addEventListener('click',()=>addToCart(b.dataset.addCart,Number(b.dataset.qty||1),'product_button')))}
-function renderCart(){const root=document.querySelector('[data-cart-list]');if(!root)return;const c=getCart();const entries=Object.entries(c).filter(([s,q])=>PRODUCTS[s]&&q>0);if(!entries.length){root.innerHTML='<div class="card"><h2 class="h3">Korpa je prazna.</h2><p class="muted">Dodajte proizvod iz našeg asortimana.</p><a class="btn btn-primary" href="/proizvodi.html">Pogledaj proizvode</a></div>';document.querySelector('[data-cart-summary]').innerHTML='';return}root.innerHTML=entries.map(([sku,q])=>{const p=PRODUCTS[sku];return `<div class="cart-item"><img src="${p.img}" alt=""><div><b>${p.name}</b><div class="muted">${p.detail?p.detail+' · ':''}${fmt(p.price)} / kom</div><div class="qty" style="margin-top:8px"><button data-minus="${sku}" aria-label="Smanji količinu">−</button><strong>${q}</strong><button data-plus="${sku}" aria-label="Povećaj količinu">+</button><button class="btn btn-danger btn-small" data-remove="${sku}">Ukloni</button></div></div><strong>${fmt(p.price*q)}</strong></div>`}).join('');root.querySelectorAll('[data-minus]').forEach(b=>b.onclick=()=>{changeCartQuantity(b.dataset.minus,-1,'cart');renderCart()});root.querySelectorAll('[data-plus]').forEach(b=>b.onclick=()=>{changeCartQuantity(b.dataset.plus,1,'cart');renderCart()});root.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{const c=getCart(),sku=b.dataset.remove,qty=Number(c[sku])||0;if(qty)trackRemoveFromCart(sku,qty,'cart_remove');setCartQuantity(sku,0);renderCart()});renderSummary()}
+function renderCart(){const root=document.querySelector('[data-cart-list]');if(!root)return;const c=getCart();const entries=Object.entries(c).filter(([s,q])=>PRODUCTS[s]&&q>0);if(!entries.length){root.innerHTML='<div class="card"><h2 class="h3">Korpa je prazna.</h2><p class="muted">Dodajte proizvod iz našeg asortimana.</p><a class="btn btn-primary" href="/proizvodi.html">Pogledaj proizvode</a></div>';document.querySelector('[data-cart-summary]').innerHTML='';return}root.innerHTML=entries.map(([sku,q])=>{const p=PRODUCTS[sku],limit=stockLimit(sku);return `<div class="cart-item"><img src="${p.img}" alt=""><div><b>${p.name}</b><div class="muted">${p.detail?p.detail+' · ':''}${fmt(p.price)} / kom</div>${salesMode==='open'&&q>limit?`<p class="muted">${limit?'Smanjite količinu na najviše '+limit+' kom.':STOCK_NOTICE}</p>`:''}<div class="qty" style="margin-top:8px"><button data-minus="${sku}" aria-label="Smanji količinu">−</button><strong>${q}</strong><button data-plus="${sku}" aria-label="Povećaj količinu" ${q>=limit?'disabled':''}>+</button><button class="btn btn-danger btn-small" data-remove="${sku}">Ukloni</button></div></div><strong>${fmt(p.price*q)}</strong></div>`}).join('');root.querySelectorAll('[data-minus]').forEach(b=>b.onclick=()=>{changeCartQuantity(b.dataset.minus,-1,'cart');renderCart()});root.querySelectorAll('[data-plus]').forEach(b=>b.onclick=()=>{changeCartQuantity(b.dataset.plus,1,'cart');renderCart()});root.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{const c=getCart(),sku=b.dataset.remove,qty=Number(c[sku])||0;if(qty)trackRemoveFromCart(sku,qty,'cart_remove');setCartQuantity(sku,0);renderCart()});renderSummary()}
 const SMART_TOPUP_SKUS=['10306','10307','10240','10086','10012'];
 function getSmartTopUp(c){
  const t=cartTotal(c),remain=FREE_SHIPPING-t;
  if(remain<=0)return null;
  const maxUsefulPrice=SHIPPING_FEE+250;
- const candidates=SMART_TOPUP_SKUS.map(sku=>PRODUCTS[sku]).filter(p=>p&&p.price>=remain&&p.price<=maxUsefulPrice);
+ const candidates=SMART_TOPUP_SKUS.map(sku=>PRODUCTS[sku]).filter(p=>stockLimit(p.sku)>(c[p.sku]||0)&&p.price>=remain&&p.price<=maxUsefulPrice);
  if(!candidates.length)return null;
  candidates.sort((a,b)=>{if(a.price!==b.price)return a.price-b.price;return (c[a.sku]||0)-(c[b.sku]||0)});
  const p=candidates[0],difference=p.price-SHIPPING_FEE;
@@ -166,7 +197,13 @@ function smartTopUpHtml(rec){
      : `Dostava postaje besplatna. U odnosu na trenutnu korpu sa dostavom, za još <b>${fmt(rec.difference)}</b> dobijate dodatni proizvod.`;
  return `<div class="smart-topup"><div class="smart-topup-kicker">Predlog za besplatnu dostavu</div><div class="smart-topup-title">Dodajte ${rec.name} za ${fmt(rec.price)}</div><p>Do praga nedostaje ${fmt(rec.remain)}. ${valueCopy}</p><button class="btn btn-secondary btn-small" type="button" data-smart-add="${rec.sku}">Dodaj predlog u korpu</button></div>`;
 }
-function renderSummary(){const box=document.querySelector('[data-cart-summary]');if(!box)return;if(SALES_PAUSED){box.innerHTML='<div class="notice">Nema na stanju / Uskoro dostupno. Poručivanje je privremeno obustavljeno.</div>';return;}const c=getCart(),t=cartTotal(c),free=getsFreeShipping(c),shipping=free?0:SHIPPING_FEE,total=t+shipping,remain=Math.max(0,FREE_SHIPPING-t),pct=Math.min(100,t/FREE_SHIPPING*100),rec=free?null:getSmartTopUp(c);const progressCopy=free?'Ostvarili ste besplatnu dostavu.':rec?'':('Još '+fmt(remain)+' do besplatne dostave.');box.innerHTML=`<div class="order-box"><h2 class="h3">Pregled porudžbine</h2><div class="order-line"><span>Vrednost robe</span><b>${fmt(t)}</b></div><div class="order-line"><span>Dostava</span><b>${free?'Besplatna':fmt(shipping)}</b></div><div class="free-progress"><span style="width:${pct}%"></span></div>${progressCopy?`<p class="muted" style="font-size:.88rem">${progressCopy}</p>`:''}${smartTopUpHtml(rec)}<div class="order-total"><span>Ukupno za plaćanje</span><span>${fmt(total)}</span></div><a class="btn btn-primary" style="width:100%;margin-top:18px" href="/checkout.html">Nastavi na poručivanje</a><p class="muted" style="font-size:.78rem;margin-bottom:0">Plaćanje pouzećem. Dostava je 420 RSD za porudžbine ispod 3.500 RSD, a besplatna od 3.500 RSD.</p></div>`;if(rec)trackSmartCartShown(rec,c);const add=box.querySelector('[data-smart-add]');if(add)add.onclick=()=>{trackSmartCartAdded(rec);addToCart(add.dataset.smartAdd,1,'smart_cart');renderCart()}}
+function renderSummary(){const box=document.querySelector('[data-cart-summary]');if(!box)return;const c=getCart(),notice=checkoutNotice(Object.entries(c));if(notice){box.innerHTML=`<div class="notice">${notice}</div>`;return;}const t=cartTotal(c),free=getsFreeShipping(c),shipping=free?0:SHIPPING_FEE,total=t+shipping,remain=Math.max(0,FREE_SHIPPING-t),pct=Math.min(100,t/FREE_SHIPPING*100),rec=free?null:getSmartTopUp(c);const progressCopy=free?'Ostvarili ste besplatnu dostavu.':rec?'':('Još '+fmt(remain)+' do besplatne dostave.');box.innerHTML=`<div class="order-box"><h2 class="h3">Pregled porudžbine</h2><div class="order-line"><span>Vrednost robe</span><b>${fmt(t)}</b></div><div class="order-line"><span>Dostava</span><b>${free?'Besplatna':fmt(shipping)}</b></div><div class="free-progress"><span style="width:${pct}%"></span></div>${progressCopy?`<p class="muted" style="font-size:.88rem">${progressCopy}</p>`:''}${smartTopUpHtml(rec)}<div class="order-total"><span>Ukupno za plaćanje</span><span>${fmt(total)}</span></div><a class="btn btn-primary" style="width:100%;margin-top:18px" href="/checkout.html">Nastavi na poručivanje</a><p class="muted" style="font-size:.78rem;margin-bottom:0">Plaćanje pouzećem. Dostava je 420 RSD za porudžbine ispod 3.500 RSD, a besplatna od 3.500 RSD.</p></div>`;if(rec)trackSmartCartShown(rec,c);const add=box.querySelector('[data-smart-add]');if(add)add.onclick=()=>{trackSmartCartAdded(rec);addToCart(add.dataset.smartAdd,1,'smart_cart');renderCart()}}
+function checkoutNotice(entries){
+ if(salesMode==='paused')return SALES_NOTICE;
+ if(salesMode!=='open')return STOCK_CHECK_FAILED;
+ if(entries.some(([sku,qty])=>qty>stockLimit(sku)))return 'Prilagodite količinu ili uklonite nedostupne stavke iz korpe.';
+ return '';
+}
 function cartFingerprint(entries){return entries.map(([sku,q])=>`${sku}:${q}`).sort().join('|')}
 function makeSubmissionId(){const d=new Date(),date=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;let token='';if(window.crypto?.randomUUID)token=crypto.randomUUID();else if(window.crypto?.getRandomValues){const a=new Uint32Array(4);crypto.getRandomValues(a);token=Array.from(a,x=>x.toString(16).padStart(8,'0')).join('-')}else token=`${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}`;return `${date}-${token}`}
 function getSubmissionId(fingerprint){try{const saved=JSON.parse(sessionStorage.getItem('at_pending_order')||'null');if(saved?.id&&saved?.fingerprint===fingerprint)return saved.id}catch(e){}const id=makeSubmissionId();try{sessionStorage.setItem('at_pending_order',JSON.stringify({id,fingerprint}))}catch(e){}return id}
@@ -174,9 +211,15 @@ function clearSubmissionId(){try{sessionStorage.removeItem('at_pending_order')}c
 function setOrderStatus(el,message,type=''){if(!el)return;el.textContent=message;el.className=`order-status${type?' '+type:''}`}
 function renderCheckout(){
  const root=document.querySelector('[data-checkout-summary]'),form=document.querySelector('[data-order-form]');if(!root||!form)return;
- if(SALES_PAUSED){root.innerHTML='<div class="notice">Nema na stanju / Uskoro dostupno. Poručivanje je privremeno obustavljeno. <a href="/kontakt.html">Kontaktirajte nas.</a></div>';form.classList.add('hidden');form.addEventListener('submit',e=>e.preventDefault());return;}
- const c=getCart(),entries=Object.entries(c).filter(([s,q])=>PRODUCTS[s]&&q>0);
- if(!entries.length){root.innerHTML='<div class="notice">Korpa je prazna. <a href="/proizvodi.html">Vratite se na proizvode.</a></div>';form.classList.add('hidden');return}
+ const c=getCart(),entries=Object.entries(c);
+ if(!entries.length){root.innerHTML='<div class="notice">Korpa je prazna. <a href="/proizvodi.html">Vratite se na proizvode.</a></div>';return;}
+ const notice=checkoutNotice(entries);
+ let pending;
+ try{pending=JSON.parse(sessionStorage.getItem('at_pending_order')||'null');}catch{}
+ if(notice&&!(pending?.id&&pending.fingerprint===cartFingerprint(entries))){
+  root.innerHTML=`<div class="notice">${notice} <a href="/korpa.html">Nazad u korpu.</a></div>`;return;
+ }
+ form.classList.remove('hidden');
  const t=cartTotal(c),free=getsFreeShipping(c),shipping=free?0:SHIPPING_FEE,total=t+shipping;
  if(sessionOnce(`ga_begin_checkout:${cartFingerprint(entries)}`))gaEvent('begin_checkout',{currency:GA_CURRENCY,value:t,shipping,order_total:total,items:gaItemsFromCart(c)});
  root.innerHTML=`<div class="checkout-summary"><h3 class="h3">Vaša porudžbina</h3><p class="muted">Broj porudžbine biće dodeljen nakon uspešnog slanja.</p>${entries.map(([sku,q])=>`<div class="order-line"><span>${PRODUCTS[sku].name} × ${q}</span><b>${fmt(PRODUCTS[sku].price*q)}</b></div>`).join('')}<div class="order-line"><span>Dostava</span><b>${free?'0 RSD - besplatna':fmt(shipping)}</b></div><div class="order-total"><span>Ukupno za plaćanje</span><span>${fmt(total)}</span></div></div>`;
@@ -202,7 +245,10 @@ function renderCheckout(){
    form.dataset.submitting='1';button.disabled=true;const oldText=button.textContent;button.textContent='Porudžbina se šalje…';setOrderStatus(status,'Šaljemo porudžbinu. Molimo sačekajte…','sending');
    try{
      const response=await fetch(ORDER_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),credentials:'omit'});let data={};try{data=await response.json()}catch(err){}
-     if(!response.ok||!data.ok||!data.orderId)throw new Error(data.error||'Porudžbina nije potvrđena od servera. Molimo pokušajte ponovo.');
+     if(!response.ok||!data.ok||!data.orderId){
+       if(['PRODUCT_UNAVAILABLE','SALES_PAUSED','STOCK_UNKNOWN'].includes(data.code))clearSubmissionId();
+       throw new Error(data.error||'Porudžbina nije potvrđena od servera. Molimo pokušajte ponovo.');
+     }
      try{sessionStorage.setItem('at_last_order_id',data.orderId)}catch(e){}
      storePendingPurchase(data,entries);
      localStorage.removeItem('at_cart');clearSubmissionId();setOrderStatus(status,`Porudžbina ${data.orderId} je uspešno primljena.`,'success-message');
@@ -218,7 +264,9 @@ function setupMobileOrderBar(){
  if(!generalShopPaths.has(path)&&!isProductDetail)return;
  const bar=document.createElement('div');bar.className='mobile-order-bar';
  const sku=document.body.dataset.productSku;const p=sku?PRODUCTS[sku]:null;
- if(SALES_PAUSED){bar.innerHTML='<div class="mobile-order-copy"><b>Nema na stanju</b><small>Uskoro dostupno</small></div><a class="btn btn-primary" href="/proizvodi.html">Proizvodi</a>';}else if(p){bar.innerHTML=`<div class="mobile-order-copy"><b>${fmt(p.price)}</b><small>${p.name}</small></div><div class="mobile-order-action"><button class="btn btn-primary" data-mobile-add="${p.sku}">Dodaj u korpu</button><div class="mobile-cart-control hidden" data-mobile-cart="${p.sku}"><button type="button" data-mobile-minus="${p.sku}" aria-label="Smanji količinu ${p.name}">−</button><strong data-mobile-qty="${p.sku}" aria-live="polite">1</strong><button type="button" data-mobile-plus="${p.sku}" aria-label="Povećaj količinu ${p.name}">+</button><span>u korpi</span></div></div>`;bar.querySelector('[data-mobile-add]').onclick=()=>addToCart(p.sku,1,'mobile_sticky');bar.querySelector('[data-mobile-minus]').onclick=()=>changeCartQuantity(p.sku,-1);bar.querySelector('[data-mobile-plus]').onclick=()=>changeCartQuantity(p.sku,1)}
+ if(p&&!stockLimit(sku)){bar.innerHTML=`<div class="mobile-order-copy"><b>${stockCaption(sku)}</b></div><a class="btn btn-primary" href="/proizvodi.html">Proizvodi</a>`;}
+ else if(p){bar.innerHTML=`<div class="mobile-order-copy"><b>${fmt(p.price)}</b><small>${p.name}</small></div><div class="mobile-order-action"><button class="btn btn-primary" data-mobile-add="${p.sku}">Dodaj u korpu</button><div class="mobile-cart-control hidden" data-mobile-cart="${p.sku}"><button type="button" data-mobile-minus="${p.sku}" aria-label="Smanji količinu ${p.name}">−</button><strong data-mobile-qty="${p.sku}" aria-live="polite">1</strong><button type="button" data-mobile-plus="${p.sku}" aria-label="Povećaj količinu ${p.name}">+</button><span>u korpi</span></div></div>`;bar.querySelector('[data-mobile-add]').onclick=()=>addToCart(p.sku,1,'mobile_sticky');bar.querySelector('[data-mobile-minus]').onclick=()=>changeCartQuantity(p.sku,-1);bar.querySelector('[data-mobile-plus]').onclick=()=>changeCartQuantity(p.sku,1)}
+ else if(!Object.keys(checkoutLimits).some(stockLimit)){bar.innerHTML='<div class="mobile-order-copy"><b>Prodajni asortiman</b></div><a class="btn btn-primary" href="/proizvodi.html">Proizvodi</a>';}
  else{bar.innerHTML=`<div class="mobile-order-copy"><b>Poručite online</b><small>Dostava 420 RSD • besplatna od 3.500</small></div><a class="btn btn-primary" href="/proizvodi.html">Poruči</a>`}
  document.body.classList.add('has-mobile-order-bar');document.body.appendChild(bar)
 }
@@ -232,7 +280,14 @@ if(toggle&&links){
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&links.classList.contains('open')){setNavOpen(false);toggle.focus()}});
  links.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>setNavOpen(false)));
 }
-document.querySelectorAll('[data-year]').forEach(x=>x.textContent=new Date().getFullYear());applyPromoDisplay();setupAnalyticsConsent();updateCartCount();bindAddButtons();setupMobileOrderBar();bindProductQuantityControls();renderCart();renderCheckout();showThankYouOrder();updateProductQuantityControls();trackPageCommerce();trackPendingPurchase();
+document.querySelectorAll('[data-year]').forEach(x=>x.textContent=new Date().getFullYear());applyPromoDisplay();setupAnalyticsConsent();updateCartCount();showThankYouOrder();trackPageCommerce();trackPendingPurchase();
+async function setupShop(){
+ const path=location.pathname;
+ if(!document.querySelector('[data-add-cart],[data-cart-list],[data-order-form]')&&path!=='/solana-nin.html')return;
+ await loadCheckoutAvailability();
+ bindAddButtons();setupMobileOrderBar();bindProductQuantityControls();renderCart();renderCheckout();
+}
+setupShop();
 
 /* v3.16.0 — Solana Nin film modal on homepage */
 (function(){

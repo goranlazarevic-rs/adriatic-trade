@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import {harness} from './helpers/local-delivery-harness.mjs';
 
 const migration=fs.readFileSync('cloudflare-d1-checkout-availability-v1.sql','utf8');
+const adminMigration=fs.readFileSync('cloudflare-d1-admin-availability-v1.sql','utf8');
+const launchSkus='10086,10012,10306';
 const body=(items=[{sku:'10306',qty:1}],submissionId='availability-test-0001')=>({submissionId,
  customer:{firstName:'Test',lastName:'Kupac',email:'test@example.com',phone:'060000000'},
  delivery:{method:'Dostava na adresu',address:'Test 1',postalCode:'21000',city:'Novi Sad'},items,
@@ -22,6 +24,38 @@ function setup({migrate=true,open=true,quantity=20}={}) {
 const remaining=(h,sku='10306')=>h.sql.prepare('SELECT remaining FROM checkout_stock WHERE sku=?').get(sku).remaining;
 const count=h=>h.sql.prepare('SELECT COUNT(*) n FROM orders').get().n;
 function noAcceptance(h){assert.equal(count(h),0);assert.equal(h.state.emails.length,0);}
+
+test('public availability shows only the checkout assortment and the current order limit',async()=>{
+ const h=setup({quantity:20});
+ const publicStatus=()=>h.ctx.run(new Request('https://test/availability',{headers:{Origin:'https://adriatictrade.rs'}}));
+ h.ctx.env.CHECKOUT_SKUS=launchSkus;
+ assert.equal((await publicStatus()).status,503);
+ h.sql.exec(adminMigration);
+ h.sql.exec("UPDATE checkout_stock SET remaining=0 WHERE sku='10086'; UPDATE checkout_stock SET remaining=2 WHERE sku='10012'");
+ const response=await publicStatus();
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('Cache-Control'),'no-store');
+ assert.deepEqual(await response.json(),{ok:true,mode:'open',products:{10086:0,10012:2,10306:10}});
+ assert.equal((await call(h,body([{sku:'10012',qty:2}]))).status,201);
+ assert.equal((await (await publicStatus()).json()).products['10012'],0);
+ h.sql.exec("UPDATE checkout_intake SET mode='paused'");
+ assert.deepEqual(await (await publicStatus()).json(),{ok:true,mode:'paused',products:{10086:0,10012:0,10306:0}});
+});
+
+test('a limited assortment blocks prior cart SKUs and preserves accepted package submissions',async()=>{
+ const h=setup(),acceptedPackage=body([{sku:'PKT-PROBA',qty:1}]);
+ assert.equal((await call(h,acceptedPackage)).status,201);
+ h.ctx.env.CHECKOUT_SKUS=launchSkus;
+ assert.equal((await call(h,acceptedPackage)).status,200);
+ for(const sku of ['10307','10240','PKT-PROBA','PKT-GURMAN','PKT-KOMPLET']){
+  const result=await call(h,body([{sku,qty:1}],'limited-assortment-0002'));
+  assert.equal(result.status,409,sku);
+  assert.equal((await result.json()).code,'PRODUCT_UNAVAILABLE',sku);
+ }
+ assert.equal(count(h),1);
+ assert.equal(h.state.emails.length,2);
+ assert.equal((await call(h,body(launchSkus.split(',').map(sku=>({sku,qty:1})),'limited-assortment-0003'))).status,201);
+});
 
 test('migration defaults paused, rerun preserves state and allocates no physical stock',()=>{
  const h=harness();h.sql.exec(migration);assert.equal(h.sql.prepare('SELECT mode FROM checkout_intake').get().mode,'paused');assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM checkout_stock').get().n,0);

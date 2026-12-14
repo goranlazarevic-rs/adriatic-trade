@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {harness} from './helpers/local-delivery-harness.mjs';
+
+const require=createRequire(import.meta.url);
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
+const assets=path.resolve('.web-dist');
+const server=http.createServer((request,response)=>{
+ const url=new URL(request.url,'http://localhost');
+ const file=path.join(assets,url.pathname==='/'?'index.html':url.pathname);
+ if(!file.startsWith(assets+path.sep)){response.writeHead(403).end();return;}
+ const contentTypes={'.html':'text/html','.js':'application/javascript','.css':'text/css'};
+ try{const data=fs.readFileSync(file);response.writeHead(200,{'Content-Type':contentTypes[path.extname(file)]||'application/octet-stream'}).end(data);}
+ catch{response.writeHead(404).end();}
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const local='http://127.0.0.1:'+server.address().port;
+let browser;
+try{
+ browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE});
+ for(const width of [1440,390]){
+  const h=harness();
+  Object.assign(h.ctx.env,{CHECKOUT_SKUS:'10086,10012,10306',TURNSTILE_SITE_KEY:'synthetic',TURNSTILE_SECRET_KEY:'synthetic',SECURITY_PEPPER:'synthetic'});
+  for(const file of ['cloudflare-d1-checkout-availability-v1.sql','cloudflare-d1-admin-availability-v1.sql'])h.sql.exec(fs.readFileSync(file,'utf8'));
+  h.sql.exec("UPDATE checkout_intake SET mode='open';");
+  for(const sku of ['10086','10012','10306','10307','10240'])h.sql.prepare("INSERT INTO checkout_stock VALUES (?,'available',1,'2099-01-01','SYNTHETIC')").run(sku);
+
+  const page=await browser.newPage({viewport:{width,height:900}});
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('https://**/*',async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if(url.hostname==='challenges.cloudflare.com')return route.fulfill({contentType:'application/javascript',body:"window.turnstile={render(el, options){options.callback('synthetic'); return 'widget';}};"});
+   if(url.hostname!=='adriatic-trade-orders.lakifinance.workers.dev')return route.abort();
+   const headers={Origin:'https://adriatictrade.rs','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'};
+   const body=request.postData()||undefined;
+   const response=await h.ctx.run(new Request(url,{method:request.method(),headers,body}));
+   await route.fulfill({status:response.status,headers:{...Object.fromEntries(response.headers),'Access-Control-Allow-Origin':'*'},body:Buffer.from(await response.arrayBuffer())});
+  });
+
+  await page.goto(local+'/');
+  await page.locator('[data-add-cart="10086"]:enabled').waitFor();
+  assert.equal(await page.locator('[data-add-cart]:enabled').count(),3);
+  assert.equal(await page.locator('.bundles-section').count(),0);
+  await page.goto(local+'/proizvodi.html');
+  await page.locator('[data-add-cart="10306"]:enabled').waitFor();
+  assert.equal(await page.locator('[data-add-cart]:enabled').count(),3);
+  assert.equal(await page.locator('.bundles-section').count(),0);
+  for(const sku of ['10307','10240']){
+   assert.equal(await page.locator('[data-add-cart="'+sku+'"]').innerText(),'Nema na stanju');
+  }
+
+  await page.goto(local+'/proizvodi/cvet-soli-100g.html');
+  const add=page.locator(width===390?'[data-mobile-add="10086"]':'[data-add-cart="10086"]');
+  await add.click();
+  assert.equal(await page.locator('[data-inline-plus="10086"]').isDisabled(),true);
+  await page.goto(local+'/proizvodi.html');
+  for(const sku of ['10012','10306'])await page.locator('[data-add-cart="'+sku+'"]').click();
+
+  await page.evaluate(()=>localStorage.setItem('at_cart',JSON.stringify({...JSON.parse(localStorage.at_cart),'PKT-PROBA':1})));
+  await page.goto(local+'/korpa.html');
+  await page.getByText('Prilagodite količinu ili uklonite nedostupne stavke iz korpe.').waitFor();
+  assert.equal(await page.locator('a[href="/checkout.html"]').count(),0);
+  await page.locator('[data-remove="PKT-PROBA"]').click();
+  await page.getByRole('link',{name:'Nastavi na poručivanje'}).click();
+  const form=page.locator('[data-order-form]');
+  await form.waitFor();
+  for(const [field,value] of Object.entries({'Ime':'Test','Prezime':'Kupac','email':'test@example.com','Telefon':'060000000','Adresa':'Test 1','Postanski broj':'21000','Mesto':'Novi Sad'})){
+   await form.locator('[name="'+field+'"]').fill(value);
+  }
+  await form.getByRole('checkbox').check();
+  await form.locator('[data-order-submit]').click();
+  await page.waitForURL('**/hvala.html?order=*');
+  assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM orders').get().n,1);
+  assert.equal(h.state.emails.length,2);
+
+  await page.goto(local+'/proizvodi.html');
+  await page.locator('[data-add-cart="10086"]').filter({hasText:'Nema na stanju'}).waitFor();
+  assert.equal(await page.locator('[data-add-cart]:enabled').count(),0);
+  h.sql.exec("UPDATE checkout_intake SET mode='paused'");
+  await page.goto(local+'/proizvodi.html');
+  await page.getByRole('button',{name:'Poručivanje je pauzirano'}).first().waitFor();
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS storefront '+width+'px: three products, no bundles, retired cart items, checkout, sold-out and paused state');
+ }
+}finally{
+ await browser?.close();
+ await new Promise(resolve=>server.close(resolve));
+}
