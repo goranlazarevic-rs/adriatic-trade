@@ -2,32 +2,32 @@ const PRODUCTS = {
   "10086": {
     name: "Cvet soli - natron kesa 100 g",
     price: 600,
-    netGrams: 100,
-    detail: "100 g"
+    detail: "100 g",
+    netGrams: 100
   },
   "10012": {
     name: "Cvet soli - kutija sa plutanim poklopcem 125 g",
     price: 800,
-    netGrams: 125,
-    detail: "125 g"
+    detail: "125 g",
+    netGrams: 125
   },
   "10306": {
     name: "BIO nerafinisana sitna morska so 600 g ZIP",
     price: 299,
-    netGrams: 600,
-    detail: "600 g ZIP"
+    detail: "600 g ZIP",
+    netGrams: 600
   },
   "10307": {
     name: "BIO nerafinisana krupna morska so 600 g ZIP",
     price: 299,
-    netGrams: 600,
-    detail: "600 g ZIP"
+    detail: "600 g ZIP",
+    netGrams: 600
   },
   "10240": {
     name: "BIO nerafinisana sitna morska so 500 g - kutija sa poklopcem",
     price: 550,
-    netGrams: 500,
-    detail: "500 g"
+    detail: "500 g",
+    netGrams: 500
   },
   "PKT-PROBA": {
     name: "Probaj",
@@ -71,10 +71,20 @@ function currentProductPrice(sku, date = new Date()) {
 const BUSINESS_EMAIL = "info@adriatictrade.rs";
 const WEBSHOP_EMAIL = "webshop@adriatictrade.rs";
 const FROM_EMAIL = "Adriatic Trade <porudzbine@orders.adriatictrade.rs>";
-const COURIER_SHIPPING_FEE = 450;
-const MAX_SHIPMENT_NET_GRAMS = 5000;
 const LEGACY_COURIER_SHIPPING_FEE = 420;
-const SAVED_SHIPPING_AMOUNTS_CENTS = [0, LEGACY_COURIER_SHIPPING_FEE * 100, COURIER_SHIPPING_FEE * 100];
+const COURIER_WEIGHT_TIERS = [
+  {maxGrams:500,fee:374},
+  {maxGrams:1000,fee:438},
+  {maxGrams:2000,fee:524},
+  {maxGrams:5000,fee:661},
+  {maxGrams:10000,fee:873},
+  {maxGrams:15000,fee:1123},
+  {maxGrams:20000,fee:1247},
+  {maxGrams:30000,fee:1436},
+  {maxGrams:50000,fee:2110},
+];
+const SAVED_SHIPPING_AMOUNTS_CENTS = [0, LEGACY_COURIER_SHIPPING_FEE * 100, 45000,
+  ...COURIER_WEIGHT_TIERS.map(({fee})=>fee*100)];
 const MAX_ITEMS = 20;
 const LEGAL_NOTICE_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obavestenje-prodaja-na-daljinu.pdf";
 const WITHDRAWAL_FORM_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obrazac-odustanak.pdf";
@@ -129,7 +139,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.14.1",
+        version: "4.14.2",
         firstSaleFiscal: firstSaleEnabled(env),
         fiscalReview: FISCAL_REVIEW_VERSION,
         paymentQr: "retail-221-v1",
@@ -273,9 +283,8 @@ async function handleCreateOrder(request, env, origin) {
     const admission = await acceptOrder(env.DB, order, async()=>{
       if (assortment && order.items.some(({sku})=>!assortment.has(sku))) return {status:409,body:{
         code:'PRODUCT_UNAVAILABLE',error:'Jedan ili više proizvoda više nisu u ponudi za poručivanje. Izmenite korpu.'}};
-      const netGrams=stockRequirements(order.items).reduce((sum,{sku,qty})=>sum+PRODUCTS[sku].netGrams*qty,0);
-      if (netGrams>MAX_SHIPMENT_NET_GRAMS) return {status:400,body:{code:'SHIPMENT_WEIGHT_LIMIT',
-        error:'Webshop prima porudžbine do 5 kg soli. Smanjite količinu u korpi ili nas kontaktirajte za veću porudžbinu.'}};
+      if (assortment && body.shippingQuote!==order.shipping) return {status:409,body:{
+        code:'SHIPPING_QUOTE_CHANGED',error:'Obračun dostave je promenjen. Osvežite stranicu i proverite novi iznos pre poručivanja.'}};
       order.securityFlags = [...new Set([
         ...getClientRiskFlags(validation.data.customer.email, body?.security?.startedAt),
         ...await getVelocityRiskFlags(env.DB, validation.data.customer.email, validation.data.customer.phone)
@@ -1130,8 +1139,8 @@ async function publicAvailability(env, origin) {
     const stock=new Map(JSON.parse(row.stock).map(({sku,remaining})=>[sku,remaining]));
     const products=Object.fromEntries([...assortment].map(sku=>[sku,row.mode==='open'
       ?Math.min(stock.get(sku)??0,MAX_ORDER_QUANTITY_PER_SKU):0]));
-    const shipping={fee:COURIER_SHIPPING_FEE,maxNetGrams:MAX_SHIPMENT_NET_GRAMS,
-      netGramsBySku:Object.fromEntries([...assortment].map(sku=>[sku,PRODUCTS[sku].netGrams]))};
+    const shipping={tiers:COURIER_WEIGHT_TIERS,
+      netGramsBySku:Object.fromEntries(Object.keys(PRODUCTS).map(sku=>[sku,orderNetGrams([{sku,qty:1}])]))};
     return json({ok:true,mode:row.mode,products,shipping},200,origin);
   } catch {
     return intakeError(origin);
@@ -2064,7 +2073,16 @@ function validateOrder(body) {
   };
 }
 
-function buildOrder(data, shipping=COURIER_SHIPPING_FEE) {
+function orderNetGrams(items) {
+  return stockRequirements(items).reduce((sum,{sku,qty})=>sum+PRODUCTS[sku].netGrams*qty,0);
+}
+
+function courierShippingFee(items) {
+  const grams=orderNetGrams(items);
+  return COURIER_WEIGHT_TIERS.find(tier=>grams<=tier.maxGrams).fee;
+}
+
+function buildOrder(data, shipping=courierShippingFee(data.items)) {
   const items = data.items.map(({ sku, qty }) => {
     const p = PRODUCTS[sku];
     const unitPrice = currentProductPrice(sku);

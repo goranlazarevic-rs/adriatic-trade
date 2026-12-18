@@ -7,7 +7,7 @@ import {harness} from './helpers/local-delivery-harness.mjs';
 const migration=fs.readFileSync('cloudflare-d1-checkout-availability-v1.sql','utf8');
 const adminMigration=fs.readFileSync('cloudflare-d1-admin-availability-v1.sql','utf8');
 const launchSkus='10086,10012,10306';
-const body=(items=[{sku:'10306',qty:1}],submissionId='availability-test-0001')=>({submissionId,
+const body=(items=[{sku:'10306',qty:1}],submissionId='availability-test-0001',shippingQuote)=>({submissionId,shippingQuote,
  customer:{firstName:'Test',lastName:'Kupac',email:'test@example.com',phone:'060000000'},
  delivery:{method:'Dostava na adresu',address:'Test 1',postalCode:'21000',city:'Novi Sad'},items,
  security:{turnstileToken:'synthetic',website:''}});
@@ -35,29 +35,35 @@ test('public availability shows only the checkout assortment and the current ord
  const response=await publicStatus();
  assert.equal(response.status,200);
  assert.equal(response.headers.get('Cache-Control'),'no-store');
- const shipping={fee:450,maxNetGrams:5000,netGramsBySku:{10086:100,10012:125,10306:600}};
+ const shipping={tiers:[
+  {maxGrams:500,fee:374},{maxGrams:1000,fee:438},{maxGrams:2000,fee:524},
+  {maxGrams:5000,fee:661},{maxGrams:10000,fee:873},{maxGrams:15000,fee:1123},
+  {maxGrams:20000,fee:1247},{maxGrams:30000,fee:1436},{maxGrams:50000,fee:2110}
+ ],netGramsBySku:{10086:100,10012:125,10306:600,10307:600,10240:500,'PKT-PROBA':1300,'PKT-GURMAN':1800,'PKT-KOMPLET':725}};
  assert.deepEqual(await response.json(),{ok:true,mode:'open',products:{10086:0,10012:2,10306:10},shipping});
- assert.equal((await call(h,body([{sku:'10012',qty:2}]))).status,201);
+ assert.equal((await call(h,body([{sku:'10012',qty:2}],'availability-test-0001',374))).status,201);
  assert.equal((await (await publicStatus()).json()).products['10012'],0);
  h.sql.exec("UPDATE checkout_intake SET mode='paused'");
  assert.deepEqual(await (await publicStatus()).json(),{ok:true,mode:'paused',products:{10086:0,10012:0,10306:0},shipping});
 });
 
-test('courier checkout charges 450 RSD at exactly 5 kg and rejects heavier baskets before stock or email',async()=>{
+test('courier checkout requires the current quote and charges the tier above 5 kg',async()=>{
  const h=setup();h.ctx.env.CHECKOUT_SKUS=launchSkus;
- const items=[{sku:'10306',qty:8},{sku:'10086',qty:2}];
- const tooHeavy=await call(h,body([...items,{sku:'10012',qty:1}], 'weight-over-limit-0001'));
- assert.equal(tooHeavy.status,400);
- assert.equal((await tooHeavy.json()).code,'SHIPMENT_WEIGHT_LIMIT');
+ const items=[{sku:'10306',qty:9},{sku:'10086',qty:2}];
+ const submissionId='tier-shipping-over-5kg';
+ const stale=await call(h,body(items,submissionId,450));
+ assert.equal(stale.status,409);
+ assert.equal((await stale.json()).code,'SHIPPING_QUOTE_CHANGED');
  assert.equal(remaining(h),20);noAcceptance(h);
- const accepted=await call(h,body(items,'weight-exact-limit-0002'));
+ const accepted=await call(h,body(items,submissionId,873));
  assert.equal(accepted.status,201);
  const received=await accepted.json();
- assert.equal(received.goodsTotal,3592);
- assert.equal(received.shipping,450);
- assert.equal(received.total,4042);
- assert.equal(remaining(h),12);
- assert.ok(h.state.emails.every(email=>email.html.includes('450')));
+ assert.equal(received.goodsTotal,3891);
+ assert.equal(received.shipping,873);
+ assert.equal(received.total,4764);
+ assert.equal(remaining(h),11);
+ assert.equal(h.state.emails.length,2);
+ assert.ok(h.state.emails.every(email=>email.html.includes('873')));
 });
 
 test('a limited assortment blocks prior cart SKUs and preserves accepted package submissions',async()=>{
@@ -72,7 +78,7 @@ test('a limited assortment blocks prior cart SKUs and preserves accepted package
  }
  assert.equal(count(h),1);
  assert.equal(h.state.emails.length,2);
- assert.equal((await call(h,body(launchSkus.split(',').map(sku=>({sku,qty:1})),'limited-assortment-0003'))).status,201);
+ assert.equal((await call(h,body(launchSkus.split(',').map(sku=>({sku,qty:1})),'limited-assortment-0003',438))).status,201);
 });
 
 test('migration defaults paused, rerun preserves state and allocates no physical stock',()=>{
@@ -91,7 +97,7 @@ test('paused or missing gate, migration, binding and database failure never acce
 });
 test('available product accepted at boundary; quota, order and audit committed once; browser stock/price ignored',async()=>{
  const h=setup({quantity:2}),b=body([{sku:'10306',qty:2,remaining:999,unitPrice:1}]);b.stock=999;b.salesEnabled=true;
- const r=await call(h,b);assert.equal(r.status,201);assert.equal((await r.json()).total,1048);assert.equal(remaining(h),0);assert.equal(count(h),1);
+ const r=await call(h,b);assert.equal(r.status,201);assert.equal((await r.json()).total,1122);assert.equal(remaining(h),0);assert.equal(count(h),1);
  assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM checkout_admissions').get().n,1);assert.equal(h.sql.prepare("SELECT COUNT(*) n FROM order_events WHERE event_type='created'").get().n,1);assert.equal(h.state.emails.length,2);
  const [business,customer]=h.state.emails;
  assert.deepEqual(business.to,['webshop@adriatictrade.rs']);assert.equal(business.reply_to,b.customer.email);
@@ -134,7 +140,7 @@ test('same ID with changed items or customer is a conflict; saved totals survive
  const h=setup(),b=body();assert.equal((await call(h,b)).status,201);
  for(const change of [b=>b.items[0].qty=2,b=>b.customer.email='other@example.com',b=>b.delivery.note='changed']){const changed=structuredClone(b);change(changed);const r=await call(h,changed);assert.equal(r.status,409);assert.equal((await r.json()).code,'SUBMISSION_CONFLICT');}
  vm.runInContext('PRODUCTS["10306"].price=999',h.ctx);
- const retry=await call(h,b);assert.equal(retry.status,200);assert.equal((await retry.json()).total,749);
+ const retry=await call(h,b);assert.equal(retry.status,200);assert.equal((await retry.json()).total,737);
  assert.equal(remaining(h),19);assert.equal(h.state.emails.length,2);
 });
 test('gate or quantity changed immediately before commit is checked again inside the transaction',async()=>{

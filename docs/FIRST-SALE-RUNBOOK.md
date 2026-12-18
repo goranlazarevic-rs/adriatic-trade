@@ -4,7 +4,7 @@ Primenjuje se posle odobrene objave, potvrđenih poslovnih preduslova i zasebnog
 
 ## Pre početka
 
-Proći [LAUNCH-CHECKLIST.md](../LAUNCH-CHECKLIST.md). Potvrditi slobodnu robu/dokumenta, pravu fiskalnu numeraciju/sertifikat, poreska podešavanja i način plaćanja sa knjigovođom, kao i kurira. Za početni režim koristi se ugovoreni način pouzeća. Lična dostava uz raniju uplatu mora pratiti odgovarajući Minimax avansni/konačni postupak; bankarska provera u panelu sama ne rešava fiskalizaciju avansa.
+Proći [LAUNCH-CHECKLIST.md](../LAUNCH-CHECKLIST.md). Potvrditi slobodnu robu/dokumenta, pravu fiskalnu numeraciju/sertifikat, poreska podešavanja i način plaćanja sa knjigovođom, kao i kurira. Za početni režim koristi se pouzeće uz uplatu otkupnine na račun firme. Lična dostava uz raniju uplatu mora pratiti odgovarajući Minimax avansni/konačni postupak; bankarska provera u panelu sama ne rešava fiskalizaciju avansa.
 
 Konkretno stanje i redosled prelaska numeracije 1428454-1: [FIRST-SALE-READINESS.md](FIRST-SALE-READINESS.md). Vlasnik je 3.11. potvrdio da je Obuka uključena. Po završetku proba na istoj numeraciji se isključuje Obuka; nova numeracija nije obavezna samo zbog prelaska. Pre toga zaustaviti probni API za nacrte (pauza prijema nije dovoljna) i sačuvati sve sintetičke nacrte neizdate. Pripremljeni prvi produkcioni režim podrazumeva ručno izdavanje u Minimax-u, bez API izdavanja.
 
@@ -27,7 +27,7 @@ Zvanični izvori:
 5. U odeljku **Fiskalni račun** uneti PFR broj, stvarno vreme izdavanja i ukupno RSD; uporediti originalni PDF sa porudžbinom. Za ličnu uplatu proveriti eventualni avans i konačni račun u Minimax-u. Email je iz porudžbine. Provera na portalu je opciona: po želji uključiti evidenciju i uneti verifikacioni link, PIB i potvrde poređenja. Preporučuje se za prve račune, nakon promena i kod sumnje; preskakanje ne blokira čuvanje ili isporuku.
 6. Priložiti **neizmenjeni originalni PDF do 5 MB** u oba načina dostave. Izabrati **Pošalji originalni PDF iz panela**, ili **Već je poslat iz Minimax-a** (stvarno vreme slanja i provera primaoca/evidencije u Minimax-u). Drugi izbor samo arhivira i evidentira, bez ponovnog slanja. Ne dodavati platni QR u originalni fiskalni PDF.
 7. Proveriti status. **Email servis je prihvatio PDF** znači prihvatanje servisa, ne dokaz inbox-a. **Slanje iz Minimax-a je ručno evidentirano** označava potvrdu operatera. Dok email čeka/ima grešku, predaja je blokirana. Ne izdavati drugi račun zbog greške slanja.
-8. Kurira zakazati kroz ugovoreni kanal, upakovati robu i uneti stvaran broj/link pošiljke. Tek po stvarnoj predaji kliknuti **Označi kao poslato i obavesti kupca**. Mejl o slanju ne dodaje ponovo fiskalni PDF. API zakazivanje kurira još nije aktivno.
+8. Upakovati robu i predati je sa otkupninom u visini ukupnog iznosa iz porudžbine, koji uključuje sačuvanu cenu dostave po težinskom razredu. Adriatic Trade plaća poštarinu i pokriva eventualne doplate za ambalažu, volumetrijski obračun ili pouzeće koje premaše cenu dostave u porudžbini. Pošiljka se može ručno predati Pošti ili drugom odabranom kuriru. U panel uneti stvaran broj ili link za praćenje. Tek po stvarnoj predaji kliknuti **Označi kao poslato i obavesti kupca**. Mejl o slanju ne dodaje ponovo fiskalni PDF. API zakazivanje kurira još nije aktivno.
 9. Za ličnu isporuku ostaju dogovor termina i provera bankarske uplate. Pratiti prijem novca od kurira i reference izvoda. „Poslato“ nije dokaz naplate.
 
 ## Greške i refundacije
