@@ -31,7 +31,15 @@ test('concurrent submissions cannot exceed five per IP per hour, duplicate is al
 });
 test('server ignores tampered prices, total and payment, rejects unknown SKU and excess quantity',()=>{
  const h=harness(),b=body();b.items[0].unitPrice=1;b.total=1;b.shipping=0;b.payment='Lična dostava — gotovina';const v=h.ctx.validateOrder(b);assert.equal(v.ok,true);const o=h.ctx.buildOrder(v.data);assert.equal(o.goodsTotal,299);assert.equal(o.shipping,438);assert.equal(o.total,737);assert.equal(o.payment,'Pouzećem');
- for(const items of [[{sku:'bad',qty:1}],[{sku:'10306',qty:11}],[{sku:'10306',qty:6},{sku:'10306',qty:6}]])assert.equal(h.ctx.validateOrder(body(items)).ok,false);
+ for(const items of [[{sku:'bad',qty:1}],[{sku:'10306',qty:51}],[{sku:'10306',qty:26},{sku:'10306',qty:25}],[{sku:'10306',qty:50},{sku:'10086',qty:1}],[{sku:'PKT-GURMAN',qty:50}]])assert.equal(h.ctx.validateOrder(body(items)).ok,false);
+});
+test('larger orders permit 33 and 50 packages, including merged rows, with correct shipping',()=>{
+ const h=harness();
+ for(const [items,fee] of [[[{sku:'10306',qty:33}],1247],[[{sku:'10306',qty:50}],1436],[[{sku:'10306',qty:25},{sku:'10306',qty:25}],1436],[[{sku:'10306',qty:30},{sku:'10086',qty:20}],1247]]){
+  const result=h.ctx.validateOrder(body(items));assert.equal(result.ok,true);
+  const order=h.ctx.buildOrder(result.data);assert.equal(order.shipping,fee);
+  assert.equal(order.items.reduce((n,row)=>n+row.qty,0),items.reduce((n,row)=>n+row.qty,0));
+ }
 });
 test('frontend/backend catalog, bundles and promotion boundaries match Belgrade local dates',()=>{
  const h=harness();const frontend=fs.readFileSync('assets/js/main.js','utf8').split('applyScheduledPrices();')[0];
