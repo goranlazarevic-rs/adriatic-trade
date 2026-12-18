@@ -79,6 +79,12 @@ test('confirmation creates one draft with saved goods and COD delivery; repeat c
   assert.equal(o.fiscalControl.sale,null);
   assert.equal(h.state.emails.length,1);
   assert.equal(h.state.emails[0].attachments.length,2);
+  assert.match(h.state.emails[0].html,/\+381 69 444 2121/);
+  assert.match(h.state.emails[0].html,/tel:\+381694442121/);
+  assert.doesNotMatch(h.state.emails[0].html,/\+381 65 216 9764|\+381652169764/);
+  assert.deepEqual(h.state.emails[0].attachments.map(a=>a.path),[
+    'https://adriatictrade.rs/dokumenti/adriatic-trade-obavestenje-prodaja-na-daljinu.pdf?v=20261218',
+    'https://adriatictrade.rs/dokumenti/adriatic-trade-obrazac-odustanak.pdf?v=20261218']);
   assert.equal((await h.confirm()).status,200);
   await h.flush();
   assert.equal(h.countPosts(),1);
