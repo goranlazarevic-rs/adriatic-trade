@@ -58,3 +58,6 @@ dialog{border:1px solid #7b6846;padding:0;max-width:980px;width:92vw;max-height:
   .hero-photo{aspect-ratio:3/2}
   .bag-grid,.single-grid{grid-template-columns:1fr}
 }
+.wine-reference{display:flex;gap:12px;align-items:center;width:max-content;max-width:100%;font-size:14px;color:var(--ink)}
+.wine-reference img{width:25px;height:82px;object-fit:contain;background:#fff}
+.wine-reference small{display:block;color:var(--muted)}

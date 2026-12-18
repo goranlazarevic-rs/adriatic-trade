@@ -4,7 +4,7 @@ import { bags, mugs, mugName, packages, quoteLabel, singles, smallPackages } fro
 const $ = selector => document.querySelector(selector);
 const withReelLogo=s=>s.replaceAll('Reel Chocolate','<span class="reel-brand" style="display:inline-flex;align-items:center;gap:.35em;vertical-align:middle;white-space:nowrap"><img src="https://www.reelchocolate.com/themes/custom/reel/logo.svg" alt="" width="30" height="30" loading="lazy" referrerpolicy="no-referrer" style="width:30px;height:30px;object-fit:contain;flex:none">Reel Chocolate</span>');
 const assetPath = new URL('./assets/', import.meta.url).pathname;
-const imageUrl = name => `${assetPath}${name}?v=premijum`;
+const imageUrl = name => `${assetPath}${name}?v=premijum-2`;
 const quoteKey = 'adriatic-quote-v1';
 const products = new Map([
   ...packages.map(item => [item.id, { ...item, type: 'package' }]),
@@ -56,7 +56,7 @@ function drawPackages(filter = 'all') {
         <span class="code">${item.id} / ${item.alcohol ? 'GURMANSKI POKLON' : 'BEZ ALKOHOLA'}</span>
       </a>
       <div class="card-title"><h3>${item.name}</h3><span class="arrow" aria-hidden="true">→</span></div>
-      <p class="card-desc">${item.short}</p>
+      <p class="card-desc">${item.subtitle}</p>
       <div class="card-foot"><strong>${quoteLabel}</strong>
         <button class="detail-button" data-open="${item.id}">Sadržaj i ambalaža</button>
       </div>
@@ -96,6 +96,7 @@ function openDetail(id, mugId) {
   const mug = getMug(mugId);
   const showMugImage = id === 'S02' || item.type === 'small';
   const image = showMugImage ? mug.image : item.image;
+  const hasMerlot = item.id === 'P03' || item.id === 'P04';
   $('#detail-content').innerHTML = `
     <div class="detail-layout${image ? '' : ' text-only'}">
       ${image ? `<img id="detail-image" src="${imageUrl(image)}" width="1150" height="768" alt="${showMugImage ? mugName(mug) : item.name}">` : ''}
@@ -103,6 +104,10 @@ function openDetail(id, mugId) {
         <p class="eyebrow">${item.id} / PERSONALIZOVANI POKLON</p>
         <h2 id="detail-title">${item.name}</h2>
         ${isPackage ? `<ul>${item.items.map((entry, index) => `<li${item.mug && index === 0 ? ' id="package-mug"' : ''}>${withReelLogo(entry)}</li>`).join('')}</ul>` : `<p>${item.description ?? item.desc}</p>`}
+        ${hasMerlot ? `<a class="wine-reference" href="https://shop.vinarijadeuric.com/proizvod/merlot/" target="_blank" rel="noopener">
+          <img src="${imageUrl('deuric-merlot-original.webp')}" width="193" height="720" alt="Originalna boca vina Deurić Merlot sa crnom etiketom">
+          <span>Deurić Merlot, 0,75 l <small>Fotografija vinarije</small></span>
+        </a>` : ''}
         ${item.packaging.length > 1
           ? `<label>Izaberite ambalažu<select id="bag-select">${item.packaging.map(bag => `<option value="${bag}">${bags[bag]}</option>`).join('')}</select></label>`
           : `<p class="fine">${bags[item.packaging[0]]}</p>`}
