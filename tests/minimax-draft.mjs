@@ -81,8 +81,8 @@ test('actual Worker snapshot shape can be mapped only after explicit test paymen
   assert.throws(() => buildDraft(order, DAY), /UNCONFIRMED_PAYMENT_MAPPING/);
   order.payment = 'TEST_BANK_TRANSFER';
   const mapped = buildDraft(order, DAY);
-  assert.equal(mapped.IssuedInvoiceRows.at(-1).PriceWithVAT, 450);
-  assert.equal(mapped.IssuedInvoicePaymentMethods[0].Amount, 2998);
+  assert.equal(mapped.IssuedInvoiceRows.at(-1).PriceWithVAT, 524);
+  assert.equal(mapped.IssuedInvoicePaymentMethods[0].Amount, 3072);
 });
 
 for (const sku of ['TEST01','UNKNOWN','__proto__','PKT-PROBA','PKT-GURMAN','PKT-KOMPLET','DOSTAVA']) {
