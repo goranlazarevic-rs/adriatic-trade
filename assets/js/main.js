@@ -203,6 +203,7 @@ function checkoutNotice(entries){
  if(salesMode==='paused')return SALES_NOTICE;
  if(salesMode!=='open')return STOCK_CHECK_FAILED;
  if(entries.some(([sku,qty])=>qty>stockLimit(sku)))return 'Prilagodite količinu ili uklonite nedostupne stavke iz korpe.';
+ if(entries.reduce((sum,[,qty])=>sum+qty,0)>50)return 'Možete poručiti najviše 50 pakovanja po porudžbini.';
  if(cartShippingFee(entries)===null)return 'Smanjite količinu u korpi da bismo mogli da obračunamo dostavu.';
  return '';
 }
