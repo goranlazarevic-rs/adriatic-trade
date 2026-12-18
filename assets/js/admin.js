@@ -257,21 +257,21 @@
 
   function minimaxSalePanel(o,draft){
     if(!draft)return '';
-    const state=({queued:'Čeka prenos',sending:'Prenos u toku',created:'Nacrt je sačuvan. Čeka proveru.',
-      verified:'Nacrt je spreman',blocked:'Priprema je zaustavljena pre prenosa',attention:'Proveri postojeći nacrt',skipped:'Ručni unos u Minimax'})[draft.status];
+    const state=draft.deletionCheckFailed?'Status nacrta nije proveren':({queued:'Čeka prenos',sending:'Prenos u toku',created:'Nacrt je sačuvan. Čeka proveru.',
+      verified:'Nacrt je spreman',deleted:'Nacrt obrisan',blocked:'Priprema je zaustavljena pre prenosa',attention:'Proveri postojeći nacrt',skipped:'Ručni unos u Minimax'})[draft.status];
     const pending=['queued','sending','created'].includes(draft.status);
     const available=o.status==='confirmed'&&!o.fiscalControl?.sale;
     const safeManual=['queued','blocked'].includes(draft.status);
-    const recoverable=['attention','created'].includes(draft.status);
+    const recoverable=!draft.deletionCheckFailed&&['attention','created'].includes(draft.status);
     const button=(action,title)=>`<button type="button" class="btn btn-secondary" data-sale-draft-action="${action}">${title}</button>`;
     return `<div class="notice" data-sale-draft-status="${esc(draft.status)}">
-      <b>Minimax nacrt · ${esc(state)}</b><p>Osnov za račun: ${esc(draft.reference)}</p>
+      <b>${draft.status==='deleted'?esc(state):`Minimax nacrt · ${esc(state)}`}</b><p>Osnov za račun: ${esc(draft.reference)}</p>
       ${draft.link?`<p><a class="admin-link" href="${esc(draft.link)}" target="_blank" rel="noopener noreferrer">Otvori nacrt u Minimax-u</a></p>`:''}
       ${draft.status==='verified'&&available?'<p>Pri otpremi u Minimax-u proveri datum prometa, stavke, iznos i način plaćanja. Klikni Izdaj, pa poveži originalni fiskalni PDF ispod.</p>':''}
       ${o.status==='cancelled'&&(draft.link||recoverable||draft.status==='sending')?'<p>Porudžbina je otkazana. Proveri nacrt pod navedenim osnovom pre bilo kakvog izdavanja.</p>':''}
       ${draft.error?`<p>Oznaka za proveru: ${esc(draft.error)}.</p>`:''}
       ${draft.status==='attention'?'<p>Pronađi osnov za račun u Minimax-u. Nakon neizvesnog ishoda proverava se postojeći nacrt.</p>':''}
-      ${draft.connected?`<div class="admin-action-row">${pending?button('refresh','Osveži status'):''}
+      ${draft.connected?`<div class="admin-action-row">${pending||draft.deletionCheckFailed?button('refresh','Osveži status'):''}
         ${available&&draft.status==='blocked'?button('retry','Ponovi pripremu nacrta'):''}
         ${available&&safeManual?button('manual','Pređi na ručni unos'):''}
         ${recoverable&&(!draft.link?'<label>ID postojećeg nacrta <input inputmode="numeric" pattern="[0-9]+" data-sale-draft-id></label>':'')}
@@ -361,7 +361,7 @@
 
   function row(label,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`}
   function rowLink(label,href,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong><a class="admin-link" href="${esc(href)}">${esc(value)}</a></strong></div>`}
-  function eventTitle(v){return ({created:'Kreirana',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
+  function eventTitle(v){return ({created:'Kreirana',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
 
   function lastDecisionNote(o,type){
     const ev=[...(o.events||[])].reverse().find(e=>e.event_type===type);
@@ -407,7 +407,9 @@
       try{
         const data=await api('/admin/orders/'+encodeURIComponent(id)+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reasonCode,note})});
         close();notify(data.warning||(isReject?'Porudžbina je odbijena. Obaveštenje je predato email servisu.':'Porudžbina je otkazana. Obaveštenje je predato email servisu.'),data.emailPending?'':'success');
-        await loadOrders();renderDetail(data.order);
+        await loadOrders();
+        if(action==='cancel'&&data.order.minimaxSaleDraft?.link)await openOrder(id);
+        else renderDetail(data.order);
       }catch(err){notify(err.message);submit.disabled=false}
     });
     setTimeout(()=>modal.querySelector('select')?.focus(),30);
