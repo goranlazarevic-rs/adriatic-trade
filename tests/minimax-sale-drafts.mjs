@@ -21,6 +21,7 @@ function scenario(){
   h.ctx.URLSearchParams=URLSearchParams;
   vm.runInContext('globalThis.flush=id=>flushMinimaxSaleDrafts(env,id);',h.ctx);
   const external={requests:[],payload:null,loseReply:false,wrongMethod:false,wrongItem:false,missingCustomerAddress:false,beforeWrite:null};
+  let activeDirectoryReads=0;
   const original=h.ctx.fetch;
   const response=value=>Response.json(value);
   h.ctx.fetch=async (url,options)=>{
@@ -28,6 +29,12 @@ function scenario(){
     external.requests.push({url,method:options.method});
     if(url==='https://moj.minimax.rs/RS/AUT/oauth20/token')return response({access_token:'test',token_type:'bearer'});
     const path=url.slice(prefix.length).split('?')[0];
+    if(external.rejectConcurrentDirectoryReads && options.method==='GET'){
+      const overlappingRead=activeDirectoryReads++>0;
+      await new Promise(setImmediate);
+      activeDirectoryReads--;
+      if(overlappingRead)return Response.json({error:'Directory service unavailable'},{status:503});
+    }
     if(path==='currentuser/orgs')return response({Rows:[{Organisation:{ID:81179},APIAccess:'D'}]});
     if(path==='orgs/81179/issuedinvoices/paymentmethods')return response({Rows:[
       {PaymentMethodId:622053,Name:'Tekući račun'},{PaymentMethodId:external.wrongMethod?1:622057,Name:'Drugo'}]});
@@ -90,8 +97,9 @@ test('confirmation creates one draft with saved goods and COD delivery; repeat c
   assert.equal(h.countPosts(),1);
 });
 
-test('local approval selects IPS at handover; advance is rejected and the saved draft has no delivery row',async()=>{
+test('local IPS prepares a draft without overlapping Minimax directory reads',async()=>{
   const h=scenario();
+  h.external.rejectConcurrentDirectoryReads=true;
   await h.add(orderId);
   assert.equal((await h.get(orderId)).payment,'Lična dostava — IPS pri preuzimanju');
   assert.equal((await h.call(orderId,'local-payment',{method:'bank_transfer'})).status,409);
