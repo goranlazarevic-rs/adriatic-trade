@@ -27,7 +27,10 @@ function scenario(){
   h.ctx.fetch=async (url,options)=>{
     if(!url.startsWith('https://moj.minimax.rs'))return original(url,options);
     external.requests.push({url,method:options.method});
-    if(url==='https://moj.minimax.rs/RS/AUT/oauth20/token')return response({access_token:'test',token_type:'bearer'});
+    if(url==='https://moj.minimax.rs/RS/AUT/oauth20/token'){
+      if(external.oauthStatus)return new Response(null,{status:external.oauthStatus});
+      return response({access_token:'test',token_type:'bearer'});
+    }
     const path=url.slice(prefix.length).split('?')[0];
     if(external.rejectConcurrentDirectoryReads && options.method==='GET'){
       const overlappingRead=activeDirectoryReads++>0;
@@ -55,7 +58,10 @@ function scenario(){
       if(external.loseReply)throw Error('Network failure after Minimax accepted the draft');
       return new Response(null,{status:201,headers:{Location:`${prefix}orgs/81179/issuedinvoices/${apiId}?id=${apiId}`}});
     }
-    if(path===`orgs/81179/issuedinvoices/${apiId}`)return response({...external.payload,IssuedInvoiceId:apiId,InvoiceNumber:0});
+    if(path===`orgs/81179/issuedinvoices/${apiId}`){
+      if(external.invoiceReadStatus)return new Response(null,{status:external.invoiceReadStatus});
+      return response({...external.payload,IssuedInvoiceId:apiId,InvoiceNumber:0});
+    }
     throw Error('Unexpected API route');
   };
   const job=()=>h.sql.prepare('SELECT * FROM minimax_sale_drafts WHERE order_id=?').get(orderId);
@@ -94,6 +100,45 @@ test('confirmation creates one draft with saved goods and COD delivery; repeat c
     'https://adriatictrade.rs/dokumenti/adriatic-trade-obrazac-odustanak.pdf?v=20261218']);
   assert.equal((await h.confirm()).status,200);
   await h.flush();
+  assert.equal(h.countPosts(),1);
+});
+
+test('cancelled orders preserve their Minimax link until the specific draft is confirmed missing',async()=>{
+  const h=scenario();
+  await h.add(orderId,{local:false});
+  await h.confirm();
+  await h.flush();
+  assert.equal(h.job().status,'verified');
+  assert.equal((await h.call(orderId,'cancel',{reasonCode:'duplicate'})).status,200);
+  const existing=await h.get(orderId);
+  assert.equal(existing.minimaxSaleDraft.status,'verified');
+  assert.ok(existing.minimaxSaleDraft.link.endsWith(`iracid=${apiId}&pgat=pgatv`));
+
+  h.external.oauthStatus=404;
+  const failedLogin=await h.get(orderId);
+  assert.equal(failedLogin.minimaxSaleDraft.deletionCheckFailed,true);
+  assert.equal(failedLogin.minimaxSaleDraft.status,'verified');
+  h.external.oauthStatus=null;
+
+  h.external.invoiceReadStatus=503;
+  const unavailable=await h.get(orderId);
+  assert.equal(unavailable.minimaxSaleDraft.deletionCheckFailed,true);
+  assert.equal(unavailable.minimaxSaleDraft.status,'verified');
+  assert.equal(unavailable.minimaxSaleDraft.link,null);
+  assert.ok(unavailable.events.every(event=>event.event_type!=='minimax_sale_draft_deleted'));
+
+  h.external.invoiceReadStatus=404;
+  const [first,second]=await Promise.all([h.get(orderId),h.get(orderId)]);
+  for(const found of [first,second]){
+    assert.equal(found.minimaxSaleDraft.status,'deleted');
+    assert.equal(found.minimaxSaleDraft.link,null);
+  }
+  const requestCount=h.external.requests.length;
+  const cached=await h.get(orderId);
+  assert.equal(cached.minimaxSaleDraft.status,'deleted');
+  assert.equal(cached.events.filter(event=>event.event_type==='minimax_sale_draft_deleted').length,1);
+  assert.equal(h.external.requests.length,requestCount);
+  assert.equal(h.job().external_id,apiId);
   assert.equal(h.countPosts(),1);
 });
 
