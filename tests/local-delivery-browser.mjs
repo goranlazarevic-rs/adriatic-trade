@@ -39,6 +39,26 @@ try{
    });
    await page.addInitScript(()=>sessionStorage.setItem('at_admin_token','synthetic-admin-token-for-tests-only'));
    await page.goto(`http://127.0.0.1:${server.address().port}/admin.html`);
+    if(mode.endsWith('desktop')){
+     await page.evaluate(()=>{
+      const realOpen=window.open;
+      window.open=()=>{
+       window.open=realOpen;
+       return {document:{title:'',body:{}},closed:false,location:{replace(url){window.testDispatchNoteUrl=url}},close(){}};
+      };
+     });
+     await page.getByRole('button',{name:'Štampaj otpremnicu',exact:true}).click();
+     await page.waitForFunction(()=>Boolean(window.testDispatchNoteUrl));
+     const pdf=await page.evaluate(async()=>{
+      const response=await fetch(window.testDispatchNoteUrl);
+      const firstPage=await response.text();
+      return {type:response.headers.get('Content-Type'),header:firstPage.slice(0,8),pageSize:firstPage.match(/\/MediaBox \[[^\]]+\]/)?.[0]};
+     });
+     assert.equal(pdf.type,'application/pdf');
+     assert.match(pdf.header,/^%PDF-/);
+     assert.match(pdf.pageSize,/595\.2.*841\.8/);
+     assert.equal(calls.filter(call=>call.method==='POST').length,0);
+    }
    await page.locator('[data-local-delivery]').click();
    await page.locator('[data-local-payment="bank_transfer"]').waitFor();
    assert.equal((await h.get(id)).shipping,0);assert.equal((await h.get(id)).total,598);
