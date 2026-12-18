@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.5",
+        version: "4.15.6",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -729,6 +729,9 @@ async function handleAdmin(request, env, url, origin, ctx) {
   }
   if (request.method === "GET" && !action) {
     if (await mmStagingEnabled(env)) order.minimax = {enabled:true,ready:mmCredentialsReady(env)};
+    if (order.status==='cancelled' && order.minimaxSaleDraft?.link && order.minimaxSaleDraft.connected) {
+      order.minimaxSaleDraft=await minimaxSaleDraftView(env,order,true);
+    }
     return json({ ok: true, order }, 200, origin);
   }
 
@@ -2850,13 +2853,41 @@ function minimaxSaleError(error) {
   return /^[A-Z_]{3,70}$/.test(error.message)?error.message:'CHECK_REQUIRED';
 }
 
-async function minimaxSaleDraftView(env,order) {
-  const job=await env.DB.prepare('SELECT status,external_id,last_error FROM minimax_sale_drafts WHERE order_id=?').bind(order.id).first();
+async function minimaxSaleDraftView(env,order,checkDeleted=false) {
+  const db=env.DB;
+  const job=await db.prepare('SELECT status,external_id,last_error FROM minimax_sale_drafts WHERE order_id=?').bind(order.id).first();
   if(!job)return null;
-  return {
+  const id=job.external_id;
+  const draft={
     status:job.status, reference:`WEBSHOP:${order.id}`, error:job.last_error, connected:minimaxSaleEnabled(env),
-    link:job.external_id?`https://moj.minimax.rs/RS/VA/WebUI/IzdanRacun/IzdanRacunView.aspx?iracid=${job.external_id}&pgat=pgatv`:null
+    link:id?`https://moj.minimax.rs/RS/VA/WebUI/IzdanRacun/IzdanRacunView.aspx?iracid=${id}&pgat=pgatv`:null
   };
+  if(order.status!=='cancelled'||!id||order.fiscalControl?.sale)return draft;
+
+  const eventType='minimax_sale_draft_deleted';
+  const note=`Minimax nacrt ${id} je obrisan.`;
+  const deletedDraft={...draft,status:'deleted',link:null,error:null};
+  if(order.events.some(event=>event.event_type===eventType && event.note===note))return deletedDraft;
+  if(!checkDeleted||!draft.connected)return draft;
+
+  // Only a 404 from the individual invoice lookup after login confirms deletion.
+  const checkFailed={...draft,link:null,deletionCheckFailed:true};
+  const token=await mmLogin(env).catch(()=>null);
+  if(!token)return checkFailed;
+  try {
+    const invoice=await mmGet(token,`orgs/81179/issuedinvoices/${id}`);
+    return invoice.IssuedInvoiceId===id?draft:checkFailed;
+  } catch(error) {
+    if(error.upstreamStatus!==404)return checkFailed;
+  }
+
+  const now=new Date().toISOString();
+  const result=await db.prepare(`INSERT INTO order_events(order_id,event_type,note,created_at)
+    SELECT ?,?,?,? WHERE NOT EXISTS (
+      SELECT 1 FROM order_events WHERE order_id=? AND event_type=? AND note=?
+    )`).bind(order.id,eventType,note,now,order.id,eventType,note).run();
+  if(result.meta.changes)order.events.push({event_type:eventType,note,created_at:now});
+  return deletedDraft;
 }
 
 async function saveVerifiedSaleDraft(db,job,id,token) {
@@ -2931,7 +2962,7 @@ async function flushMinimaxSaleDrafts(env,orderId=null) {
 
 async function handleMinimaxSaleDraft(request,env,order,origin,ctx) {
   if(!minimaxSaleEnabled(env))return json({ok:false,error:'Veza za webshop nacrte nije aktivna.'},503,origin);
-  if(request.method==='GET')return json({ok:true,draft:await minimaxSaleDraftView(env,order)},200,origin);
+  if(request.method==='GET')return json({ok:true,draft:await minimaxSaleDraftView(env,order,true)},200,origin);
   if(request.method!=='POST')return json({ok:false,error:'Method not allowed'},405,origin);
   const fail=(error,status=409)=>json({ok:false,error},status,origin);
   let body;try{body=await mmReadBody(request);}catch{return fail('Neispravan zahtev.',400);}
