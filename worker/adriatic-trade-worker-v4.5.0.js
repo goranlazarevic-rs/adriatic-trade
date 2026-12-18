@@ -131,6 +131,7 @@ const ALLOWED_ORIGINS = new Set([
 export default {
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(flushInquiryOutbox(env).catch(() => console.error('Inquiry retry failed')));
+    if (minimaxSaleEnabled(env)) ctx.waitUntil(flushMinimaxSaleDrafts(env).catch(() => console.error('Minimax draft queue failed')));
     ctx.waitUntil(flushNotificationOutbox(env).catch(error => console.error("Email retry failed", error.message)));
   },
   async fetch(request, env, ctx) {
@@ -146,7 +147,9 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.14.3",
+        version: "4.15.0",
+        minimaxAutoDrafts: minimaxSaleEnabled(env),
+        webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
         fiscalReview: FISCAL_REVIEW_VERSION,
         paymentQr: "retail-221-v1",
@@ -211,7 +214,7 @@ export default {
           const rows = await env.DB.prepare("SELECT id,status,created_at,attempts FROM inquiry_outbox ORDER BY created_at DESC LIMIT 100").all();
           return json({ok:true,inquiries:rows.results},200,origin);
         }
-        return await handleAdmin(request, env, url, origin);
+        return await handleAdmin(request, env, url, origin, ctx);
       } catch (error) {
         console.error("Admin API error", error);
         return json({ ok: false, error: "Greška u administrativnom panelu." }, 500, origin);
@@ -369,7 +372,7 @@ async function handleCreateOrder(request, env, origin) {
   }, duplicate ? 200 : 201, origin);
 }
 
-async function handleAdmin(request, env, url, origin) {
+async function handleAdmin(request, env, url, origin, ctx) {
   await ensureNotificationSchema(env.DB);
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS order_operations (
     order_id TEXT PRIMARY KEY, data_json TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 0
@@ -461,7 +464,7 @@ async function handleAdmin(request, env, url, origin) {
     return json({ ok: true, orders: (result.results || []).map(rowToOrder) }, 200, origin);
   }
 
-  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|email-retry|minimax-draft|fiscal|fiscal-review))?$/);
+  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|email-retry|minimax-draft|minimax-sale-draft|fiscal|fiscal-review))?$/);
   if (!match) return json({ ok: false, error: "Not found" }, 404, origin);
 
   const orderId = decodeURIComponent(match[1]);
@@ -469,6 +472,7 @@ async function handleAdmin(request, env, url, origin) {
   const order = await getOrderById(env.DB, orderId, env);
   if (!order) return json({ ok: false, error: "Porudžbina nije pronađena." }, 404, origin);
   if (action === 'minimax-draft') return mmHandleDraft(request, env, order, origin);
+  if (action === 'minimax-sale-draft') return handleMinimaxSaleDraft(request,env,order,origin,ctx);
   if (request.method === 'POST' && await mmStagingEnabled(env)) {
     await mmEnsureSchema(env.DB);
     const active = await env.DB.prepare("SELECT status FROM minimax_drafts WHERE order_id=? AND status IN ('sending','attention','created')").bind(order.id).first();
@@ -498,9 +502,9 @@ async function handleAdmin(request, env, url, origin) {
     const now = new Date().toISOString();
     const results = await env.DB.batch([
       env.DB.prepare("UPDATE orders SET shipping = 0, total = goods_total, payment = ?, updated_at = ? WHERE id = ? AND status = 'new' AND shipping > 0")
-        .bind(LOCAL_PAYMENT_IPS, now, order.id),
+        .bind(webshopAdvanceDisabled(env)?LOCAL_PAYMENT_IPS_AT_HANDOVER:LOCAL_PAYMENT_IPS, now, order.id),
       env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, 'local_delivery_approved', ?, ? WHERE changes()=1")
-        .bind(order.id, "Administrator · Odobrena besplatna lokalna dostava za Novi Sad. Ukupan iznos je umanjen za dostavu, a IPS plaćanje je izabrano kao podrazumevano.", now)
+        .bind(order.id, "Administrator · Odobrena besplatna lokalna dostava za Novi Sad. Plaćanje: "+(webshopAdvanceDisabled(env)?LOCAL_PAYMENT_IPS_AT_HANDOVER:LOCAL_PAYMENT_IPS)+".", now)
     ]);
     if (!results[0].meta.changes) return json({ ok: false, error: "Porudžbina je u međuvremenu promenjena. Osvežite prikaz." }, 409, origin);
     return json({ ok: true, order: await getOrderById(env.DB, order.id, env) }, 200, origin);
@@ -513,6 +517,9 @@ async function handleAdmin(request, env, url, origin) {
     let body; try { body = await request.json(); } catch { return json({ ok: false, error: "Neispravan zahtev." }, 400, origin); }
     if (typeof body?.method !== "string" || !Object.hasOwn(LOCAL_PAYMENT_METHODS, body.method)) {
       return json({ ok: false, error: "Lična dostava se plaća isključivo na račun, IPS QR kodom ili bankarskim transferom." }, 400, origin);
+    }
+    if (webshopAdvanceDisabled(env) && body.method !== 'ips_at_handover') {
+      return json({ok:false,error:'Lična dostava se plaća IPS-om pri preuzimanju.'},409,origin);
     }
     const payment = LOCAL_PAYMENT_METHODS[body.method];
     if (payment === order.payment) return notificationResponse(env, order.id, origin, true);
@@ -763,6 +770,9 @@ async function handleAdmin(request, env, url, origin) {
     if (isApprovedLocalDelivery(order) && !isBankLocalPayment(order)) {
       return json({ ok: false, error: "Prvo izaberite IPS ili uplatu na račun. Gotovina nije dostupna za ličnu dostavu." }, 409, origin);
     }
+    if (webshopAdvanceDisabled(env) && isBankLocalPayment(order) && !isIpsAtHandover(order)) {
+      return json({ok:false,error:'Za potvrdu lične dostave izaberite IPS pri preuzimanju.'},409,origin);
+    }
     const sendPaymentInstructions = isBankLocalPayment(order) && !isIpsAtHandover(order);
     let qrAttached = false;
     if (sendPaymentInstructions && isIpsLocalPayment(order)) {
@@ -787,6 +797,7 @@ async function handleAdmin(request, env, url, origin) {
     };
 
     const now = new Date().toISOString();
+    const queueDraft=minimaxSaleEnabled(env) && Boolean(minimaxSalePayment(order));
     const confirmationNote = "Administrator (zajednički ključ) · Porudžbina je potvrđena i email je sačuvan za slanje." + (sendPaymentInstructions ? (qrAttached ? " IPS QR i instrukcije za uplatu su pripremljeni." : " Pripremljene su instrukcije za bankarski transfer bez QR priloga.") : "");
     const results = await commitNotification(env, order.id, [
       env.DB.prepare("UPDATE orders SET status = 'confirmed', confirmed_at = ?, updated_at = ? WHERE id = ? AND status='new' AND payment=? AND total=?")
@@ -795,8 +806,10 @@ async function handleAdmin(request, env, url, origin) {
         .bind(order.id, confirmationNote, now),
       ...(sendPaymentInstructions ? [env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?,'payment_instructions',?,? WHERE changes()=1")
         .bind(order.id,JSON.stringify(ipsFields(order)),now)] : [])
-    ], payload);
+    ], payload, {}, queueDraft?env.DB.prepare(`INSERT INTO minimax_sale_drafts(order_id,status,created_at,updated_at)
+      SELECT ?,'queued',?,? WHERE changes()=1`).bind(order.id,now,now):null);
     if (!results[0].meta.changes) return json({ ok: false, error: "Porudžbina je u međuvremenu promenjena. Osvežite prikaz." }, 409, origin);
+    if(queueDraft)ctx?.waitUntil(flushMinimaxSaleDrafts(env,order.id).catch(() => console.error('Minimax draft queue failed')));
     return notificationResponse(env, order.id, origin);
   }
 
@@ -996,12 +1009,13 @@ async function ensureNotificationSchema(db) {
 
 // State, audit event and notification snapshot commit in the same D1 transaction.
 // Caller statements propagate changes()=1, so a conflict never queues an email.
-async function commitNotification(env, orderId, statements, payload, metadata = {}) {
+async function commitNotification(env, orderId, statements, payload, metadata = {}, afterNotification = null) {
   if (payload) {
     statements.push(env.DB.prepare(`INSERT INTO notification_outbox(operation_key,order_id,payload_json,metadata_json,created_at)
       SELECT ?,?,?,?,? WHERE changes()=1`).bind(`admin-email/${crypto.randomUUID()}`, orderId,
       JSON.stringify(payload), JSON.stringify(metadata), new Date().toISOString()));
   }
+  if(afterNotification)statements.push(afterNotification);
   return env.DB.batch(statements);
 }
 
@@ -1342,6 +1356,10 @@ async function getOrderById(db, id, env=null) {
   order.notifications = notifications.results || [];
   if (isApprovedLocalDelivery(order)) order.bankTransfer = bankTransferDetails(order);
   if (firstSaleEnabled(env)) order.fiscalControl = await fiscalView(db,order);
+  if (webshopAdvanceDisabled(env)) order.advancePaymentsDisabled=true;
+  if (env?.MINIMAX_AUTO_DRAFTS==='yes' && firstSaleEnabled(env) && order.status!=='new') {
+    order.minimaxSaleDraft=await minimaxSaleDraftView(env,order);
+  }
   return order;
 }
 
@@ -2689,7 +2707,7 @@ function mmLocation(value) {
 function mmVerify(actual,expected,id) {
   mmDemand(actual?.IssuedInvoiceId===id && actual.Status==='O' && !(actual.InvoiceNumber>0),'MINIMAX_NOT_MATCHING_DRAFT');
   for(const key of ['Customer','DocumentNumbering','Employee','Currency','AddresseeCountry'])mmDemand(actual[key]?.ID===expected[key].ID,'MINIMAX_HEADER_MISMATCH');
-  for(const key of ['DocumentReference','PricesOnInvoice','InvoiceType','Rabate','ExchangeRate','AddresseeName','AddresseeAddress','AddresseePostalCode','AddresseeCity','DescriptionAbove'])mmDemand(actual[key]===expected[key],'MINIMAX_HEADER_MISMATCH');
+  for(const key of ['DocumentReference','PricesOnInvoice','InvoiceType','Rabate','ExchangeRate','AddresseeName','AddresseeAddress','AddresseePostalCode','AddresseeCity','DescriptionAbove'])mmDemand(!Object.hasOwn(expected,key) || actual[key]===expected[key],'MINIMAX_HEADER_MISMATCH');
   for(const key of ['DateIssued','DateTransaction','DateTransactionFrom','DateDue'])mmDemand(typeof actual[key]==='string' && actual[key].slice(0,10)===expected[key],'MINIMAX_DATE_MISMATCH');
   mmDemand(Array.isArray(actual.IssuedInvoiceRows) && actual.IssuedInvoiceRows.length===expected.IssuedInvoiceRows.length,'MINIMAX_ROWS_MISMATCH');
   for(const row of expected.IssuedInvoiceRows) {
@@ -2699,7 +2717,7 @@ function mmVerify(actual,expected,id) {
     mmDemand(r.Discount===0 && r.DiscountPercent===0 && r.VATPercent===20 && r.VatRate?.ID===4 && r.VatAccountingType==='3.2' && (r.Warehouse?.ID||null)===(row.Warehouse?.ID||null) && r.AdditionalWarehouse==null,'MINIMAX_TAX_OR_WAREHOUSE_MISMATCH');
   }
   const p=actual.IssuedInvoicePaymentMethods;
-  mmDemand(Array.isArray(p) && p.length===1 && p[0].PaymentMethod?.ID===622053 && p[0].AlreadyPaid==='N' && mmCents(p[0].Amount)===mmCents(expected.IssuedInvoicePaymentMethods[0].Amount) && mmCents(p[0].AmountInDomesticCurrency)===mmCents(p[0].Amount),'MINIMAX_PAYMENT_MISMATCH');
+  mmDemand(Array.isArray(p) && p.length===1 && p[0].PaymentMethod?.ID===expected.IssuedInvoicePaymentMethods[0].PaymentMethod.ID && p[0].AlreadyPaid==='N' && mmCents(p[0].Amount)===mmCents(expected.IssuedInvoicePaymentMethods[0].Amount) && mmCents(p[0].AmountInDomesticCurrency)===mmCents(p[0].Amount),'MINIMAX_PAYMENT_MISMATCH');
 }
 async function mmHandleDraft(request,env,order,origin) {
   if(!await mmStagingEnabled(env))return json({ok:false,error:'Minimax probni prenos nije uključen.'},404,origin);
@@ -2752,6 +2770,172 @@ async function mmHandleDraft(request,env,order,origin) {
     // Errors are controlled codes only; never return provider text or secrets.
     return json({ok:false,error:'Minimax: '+(/^[A-Z_]{3,70}$/.test(error.message)?error.message:'CHECK_REQUIRED')+'. Ne ponavljajte prenos; osvežite pregled i proverite postojeći nacrt.'},409,origin);
   }
+}
+
+function webshopAdvanceDisabled(env) {
+  return env?.WEBSHOP_ADVANCE_DISABLED==='yes';
+}
+
+function minimaxSaleEnabled(env) {
+  return firstSaleEnabled(env) && env.MINIMAX_AUTO_DRAFTS==='yes' && env.MINIMAX_ENV!=='staging' && mmCredentialsReady(env);
+}
+
+function minimaxSalePayment(order) {
+  if (isApprovedLocalDelivery(order) && isIpsAtHandover(order) && order.shipping===0) {
+    return {id:622053,name:'Tekući račun'};
+  }
+  if (!isApprovedLocalDelivery(order) && order.payment==='Pouzećem') {
+    return {id:622057,name:'Drugo'};
+  }
+  return null;
+}
+
+function minimaxSalePlan(order) {
+  mmDemand(/^AT-\d{8}-[A-Z0-9-]{1,48}$/.test(order.id) && order.status==='confirmed','ORDER_NOT_ELIGIBLE');
+  const payment=minimaxSalePayment(order);
+  mmDemand(payment && order.operations.paymentStatus==='unpaid' && !order.fiscalControl?.sale,'PAYMENT_OR_FISCAL_REVIEW');
+  mmDemand(!order.events.some(e=>e.event_type==='security_flag') || order.operations.riskReview==='approved','RISK_REVIEW_REQUIRED');
+  const invoiceRows=firstSaleInvoiceRows(order);
+  const day=belgradeDateKey();
+  const rows=invoiceRows.map((row,index)=>({
+    RowNumber:index+1,Item:{ID:MM_ITEMS[row.sku][0]},ItemCode:row.sku,ItemName:row.name,
+    Quantity:row.qty,UnitOfMeasurement:'kom',Price:Number((row.price/1.2).toFixed(6)),PriceWithVAT:row.price,Value:row.value,
+    VATPercent:20,VatRate:{ID:4},VatAccountingType:'3.2',Discount:0,DiscountPercent:0,
+    Warehouse:row.sku==='DOSTAVA'?null:{ID:40999},OtherTaxesAndDuties:'N'
+  }));
+  return {
+    Status:'O',InvoiceType:'R',PricesOnInvoice:'D',DocumentNumbering:{ID:77630},
+    Customer:{ID:9775669},Employee:{ID:408672},Currency:{ID:2},AddresseeCountry:{ID:3},
+    DateIssued:day,DateTransaction:day,DateTransactionFrom:day,DateDue:day,
+    Rabate:0,ExchangeRate:1,RecurringInvoice:'N',InvoiceForPeriod:'N',ForwardToCRF:'N',ForwardToSEF:'Zbirno',
+    DocumentReference:`WEBSHOP:${order.id}`,IssuedInvoiceRows:rows,
+    IssuedInvoicePaymentMethods:[{PaymentMethod:{ID:payment.id},Amount:order.total,AmountInDomesticCurrency:order.total,AlreadyPaid:'N'}]
+  };
+}
+
+async function minimaxSalePreflight(token,order,payload) {
+  const items=[...new Map(payload.IssuedInvoiceRows.map(row=>[row.Item.ID,row])).values()];
+  const [orgs,payments,numberings,...catalog]=await Promise.all([
+    mmGet(token,'currentuser/orgs?CurrentPage=1&PageSize=100'),
+    mmGet(token,'orgs/81179/issuedinvoices/paymentmethods?CurrentPage=1&PageSize=100'),
+    mmGet(token,'orgs/81179/document-numbering?CurrentPage=1&PageSize=100&SearchString=1428454-1'),
+    ...items.map(row=>mmGet(token,`orgs/81179/items/${row.Item.ID}`))
+  ]);
+  mmDemand(orgs.Rows?.some(row=>row.Organisation?.ID===81179 && row.APIAccess==='D'),'MINIMAX_ORG_ACCESS_REQUIRED');
+  const payment=minimaxSalePayment(order);
+  mmDemand(payments.Rows?.some(row=>row.PaymentMethodId===payment.id && normalizePlace(row.Name)===normalizePlace(payment.name)),'MINIMAX_PAYMENT_MAPPING');
+  mmDemand(numberings.Rows?.some(row=>row.DocumentNumberingId===77630 && row.Code==='1428454-1' && row.Document==='IR' && row.Usage==='D'),'MINIMAX_NUMBERING_MAPPING');
+  mmDemand(catalog.every((item,index)=>item.ItemId===items[index].Item.ID && item.Code===items[index].ItemCode &&
+    item.Usage==='D' && item.VatRate?.ID===4 && item.UnitOfMeasurement==='kom' &&
+    item.ItemType===(item.Code==='DOSTAVA'?'S':'B')),'MINIMAX_ITEM_MAPPING');
+}
+
+function minimaxSaleError(error) {
+  return /^[A-Z_]{3,70}$/.test(error.message)?error.message:'CHECK_REQUIRED';
+}
+
+async function minimaxSaleDraftView(env,order) {
+  const job=await env.DB.prepare('SELECT status,external_id,last_error FROM minimax_sale_drafts WHERE order_id=?').bind(order.id).first();
+  if(!job)return null;
+  return {
+    status:job.status, reference:`WEBSHOP:${order.id}`, error:job.last_error, connected:minimaxSaleEnabled(env),
+    link:job.external_id?`https://moj.minimax.rs/RS/VA/WebUI/IzdanRacun/IzdanRacunView.aspx?iracid=${job.external_id}&pgat=pgatv`:null
+  };
+}
+
+async function saveVerifiedSaleDraft(db,job,id,token) {
+  const payload=JSON.parse(job.payload_json);
+  const actual=await mmGet(token,`orgs/81179/issuedinvoices/${id}`);
+  mmVerify(actual,payload,id);
+  const now=new Date().toISOString();
+  await db.batch([
+    db.prepare(`UPDATE minimax_sale_drafts SET external_id=?,status='verified',last_error=NULL,updated_at=?
+      WHERE order_id=? AND status IN ('created','attention') AND (external_id IS NULL OR external_id=?)`).bind(id,now,job.order_id,id),
+    db.prepare(`INSERT INTO order_events(order_id,event_type,note,created_at)
+      SELECT ?,'minimax_sale_draft_verified',?,? WHERE changes()=1`).bind(job.order_id,`Minimax nacrt ${id} povezan sa porudžbinom.`,now)
+  ]);
+}
+
+async function submitMinimaxSaleDraft(env,job) {
+  const db=env.DB;
+  const order=await getOrderById(db,job.order_id,env);
+  if(!order || order.status!=='confirmed' || order.fiscalControl?.sale) {
+    await db.prepare("UPDATE minimax_sale_drafts SET status='skipped',updated_at=? WHERE order_id=? AND status='queued'")
+      .bind(new Date().toISOString(),job.order_id).run();
+    return;
+  }
+  let payload,token;
+  try {
+    payload=minimaxSalePlan(order);
+    token=await mmLogin(env);
+    await minimaxSalePreflight(token,order,payload);
+  } catch(error) {
+    await db.prepare("UPDATE minimax_sale_drafts SET status='blocked',last_error=?,updated_at=? WHERE order_id=? AND status='queued'")
+      .bind(minimaxSaleError(error),new Date().toISOString(),job.order_id).run();
+    return;
+  }
+  const payloadJson=JSON.stringify(payload),now=new Date().toISOString();
+  const result=await db.prepare(`UPDATE minimax_sale_drafts SET status='sending',payload_json=?,last_error=NULL,updated_at=?
+    WHERE order_id=? AND status='queued' AND EXISTS(SELECT 1 FROM orders
+      JOIN order_operations ON order_operations.order_id=orders.id
+      WHERE orders.id=minimax_sale_drafts.order_id AND orders.status='confirmed' AND orders.payment=? AND orders.items_json=?
+      AND orders.goods_total=? AND orders.shipping=? AND orders.total=? AND order_operations.revision=?
+      AND NOT EXISTS(SELECT 1 FROM fiscal_documents WHERE order_id=orders.id AND kind='sale'))`)
+    .bind(payloadJson,now,order.id,order.payment,JSON.stringify(order.items),order.goodsTotal,order.shipping,order.total,order.operationsRevision).run();
+  if(!result.meta.changes)return;
+
+  // Once the request can reach Minimax, only GET can reconcile its outcome.
+  try {
+    const response=await mmRequest(MM_API+'orgs/81179/issuedinvoices',{method:'POST',headers:{
+      Authorization:`Bearer ${token}`,'Content-Type':'application/json',Accept:'application/json'},body:payloadJson});
+    mmDemand(response.status===201,'MINIMAX_CREATE_UNCERTAIN');
+    const id=mmLocation(response.headers.get('Location'));
+    const saved=await db.prepare("UPDATE minimax_sale_drafts SET external_id=?,status='created',updated_at=? WHERE order_id=? AND status='sending'")
+      .bind(id,new Date().toISOString(),job.order_id).run();
+    mmDemand(saved.meta.changes===1,'MINIMAX_ID_SAVE_REQUIRED');
+    await saveVerifiedSaleDraft(db,{...job,payload_json:payloadJson},id,token);
+  } catch(error) {
+    await db.prepare("UPDATE minimax_sale_drafts SET status='attention',last_error=?,updated_at=? WHERE order_id=? AND status IN ('sending','created')")
+      .bind(minimaxSaleError(error),new Date().toISOString(),job.order_id).run();
+  }
+}
+
+async function flushMinimaxSaleDrafts(env,orderId=null) {
+  const db=env.DB;
+  if(!minimaxSaleEnabled(env))return;
+  // A Worker may stop after a remote write. Preserve the claim and the reference.
+  const cutoff=new Date(Date.now()-5*60*1000).toISOString();
+  const now=new Date().toISOString();
+  await db.prepare(`UPDATE minimax_sale_drafts SET status='attention',last_error='MINIMAX_OUTCOME_UNCERTAIN',updated_at=?
+    WHERE status IN ('sending','created') AND updated_at<=? AND (? IS NULL OR order_id=?)`).bind(now,cutoff,orderId,orderId).run();
+  const jobs=await db.prepare("SELECT order_id FROM minimax_sale_drafts WHERE status='queued' AND (? IS NULL OR order_id=?) ORDER BY created_at LIMIT 5")
+    .bind(orderId,orderId).all();
+  for(const job of jobs.results)await submitMinimaxSaleDraft(env,job);
+}
+
+async function handleMinimaxSaleDraft(request,env,order,origin,ctx) {
+  if(!minimaxSaleEnabled(env))return json({ok:false,error:'Veza za webshop nacrte nije aktivna.'},503,origin);
+  if(request.method==='GET')return json({ok:true,draft:await minimaxSaleDraftView(env,order)},200,origin);
+  if(request.method!=='POST')return json({ok:false,error:'Method not allowed'},405,origin);
+  const fail=(error,status=409)=>json({ok:false,error},status,origin);
+  let body;try{body=await mmReadBody(request);}catch{return fail('Neispravan zahtev.',400);}
+  const job=await env.DB.prepare('SELECT * FROM minimax_sale_drafts WHERE order_id=?').bind(order.id).first();
+  if(!job)return fail('Porudžbina nema zakazan nacrt.',404);
+  if(body?.action==='retry' && job.status==='blocked' && order.status==='confirmed' && !order.fiscalControl?.sale) {
+    await env.DB.prepare("UPDATE minimax_sale_drafts SET status='queued',last_error=NULL,updated_at=? WHERE order_id=? AND status='blocked'")
+      .bind(new Date().toISOString(),order.id).run();
+    ctx?.waitUntil(flushMinimaxSaleDrafts(env,order.id).catch(() => console.error('Minimax draft queue failed')));
+  } else if(body?.action==='manual' && ['queued','blocked'].includes(job.status)) {
+    const result=await env.DB.prepare("UPDATE minimax_sale_drafts SET status='skipped',last_error=NULL,updated_at=? WHERE order_id=? AND status IN ('queued','blocked')")
+      .bind(new Date().toISOString(),order.id).run();
+    if(!result.meta.changes)return fail('Prenos je počeo. Osvežite status nacrta.');
+  } else if(body?.action==='verify' && ['created','attention'].includes(job.status)) {
+    const id=job.external_id||Number(body.invoiceId);
+    if(!Number.isSafeInteger(id)||id<=0)return fail('Unesite ID postojećeg nacrta iz Minimax-a.',400);
+    try{await saveVerifiedSaleDraft(env.DB,job,id,await mmLogin(env));}
+    catch{return fail('Nacrt nije potvrđen. Proverite ID, referencu, stavke i iznos u Minimax-u.');}
+  } else return fail('Osvežite status. Izabrana radnja trenutno nije dostupna.');
+  return json({ok:true,draft:await minimaxSaleDraftView(env,order)},200,origin);
 }
 
 // Operator-only synthetic admission into the same atomic quota/order service as

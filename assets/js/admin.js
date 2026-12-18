@@ -171,13 +171,13 @@
     const ipsPayment=LOCAL_IPS_PAYMENTS.includes(o.payment);
     const bankPayment=o.payment===LOCAL_BANK_PAYMENT;
     const supportedPayment=LOCAL_BANK_PAYMENTS.includes(o.payment);
-    const canChangeLocalPayment=o.operations.paymentStatus==='unpaid'&&(o.status==='new'||!ipsAtHandover);
+    const canChangeLocalPayment=o.operations.paymentStatus==='unpaid'&&(o.advancePaymentsDisabled?o.status==='new'&&!ipsAtHandover:(o.status==='new'||!ipsAtHandover));
     const paymentVerified=hasVerifiedBankPayment(o.operations);
-    const localPaymentPanel=localApproved?`<div class="notice"><b>Besplatna lična dostava je odobrena.</b> Plaćanje je na račun firme, IPS QR kodom ili bankarskim transferom. ${!supportedPayment?'<br>Ranije izabrani način plaćanja ostaje u istoriji. Izaberite uplatu na račun pre nastavka.':''}</div>
+    const localPaymentPanel=localApproved?`<div class="notice"><b>Besplatna lična dostava je odobrena.</b> ${o.advancePaymentsDisabled?'Za nove porudžbine plaćanje je IPS-om pri preuzimanju.':'Plaćanje je na račun firme, IPS QR kodom ili bankarskim transferom.'} ${!supportedPayment?'<br>Ranije izabrani način plaćanja ostaje u istoriji. Izaberite uplatu na račun pre nastavka.':''}</div>
       ${canChangeLocalPayment?`<div class="admin-action-row admin-action-row-secondary">
         ${o.status==='new'?`<button class="btn ${ipsAtHandover?'btn-primary':'btn-secondary'}" type="button" data-local-payment="ips_at_handover" ${ipsAtHandover?'disabled':''}>IPS pri preuzimanju${ipsAtHandover?' ✓':''}</button>`:''}
-        <button class="btn ${ipsPayment&&!ipsAtHandover?'btn-primary':'btn-secondary'}" type="button" data-local-payment="ips" ${ipsPayment&&!ipsAtHandover?'disabled':''}>Uplata na račun · NBS IPS QR${ipsPayment&&!ipsAtHandover?' ✓':''}</button>
-        <button class="btn ${bankPayment?'btn-primary':'btn-secondary'}" type="button" data-local-payment="bank_transfer" ${bankPayment?'disabled':''}>Uplata na račun${bankPayment?' ✓':''}</button>
+        ${o.advancePaymentsDisabled?'':`<button class="btn ${ipsPayment&&!ipsAtHandover?'btn-primary':'btn-secondary'}" type="button" data-local-payment="ips" ${ipsPayment&&!ipsAtHandover?'disabled':''}>Uplata na račun · NBS IPS QR${ipsPayment&&!ipsAtHandover?' ✓':''}</button>
+        <button class="btn ${bankPayment?'btn-primary':'btn-secondary'}" type="button" data-local-payment="bank_transfer" ${bankPayment?'disabled':''}>Uplata na račun${bankPayment?' ✓':''}</button>`}
       </div>`:''}
       ${ipsAtHandover?'<div class="notice"><b>Fiskalizacija u Minimax-u:</b> Ako do otpreme nema uplate, izdajte jedan račun „Promet – prodaja“ pri otpremi, sa načinom plaćanja „Prenos na račun“. Ako uplata stigne pre otpreme, obradite avans u Minimax-u.</div>':''}
       ${supportedPayment?bankTransferPanel(o):''}
@@ -224,6 +224,7 @@
     </div>`;
 
     if(o.minimax?.enabled)loadMinimaxPreview(o);
+    bindMinimaxSalePanel(o);
     if(o.fiscalControl?.required){
       if(o.fiscalControl.sale)for(const button of detail.querySelectorAll('[data-local-payment]'))button.disabled=true;
       for(const input of detail.querySelectorAll('[data-ship-form] [name="receipt"],[data-local-delivered-form] [name="receipt"]'))input.closest('.field').remove();
@@ -254,6 +255,63 @@
     detail.querySelector('[data-receipt]')?.addEventListener('click',()=>downloadReceipt(o.id,o.receiptFilename));
   }
 
+  function minimaxSalePanel(o,draft){
+    if(!draft)return '';
+    const state=({queued:'Čeka prenos',sending:'Prenos u toku',created:'Nacrt je sačuvan. Čeka proveru.',
+      verified:'Nacrt je spreman',blocked:'Priprema je zaustavljena pre prenosa',attention:'Proveri postojeći nacrt',skipped:'Ručni unos u Minimax'})[draft.status];
+    const pending=['queued','sending','created'].includes(draft.status);
+    const available=o.status==='confirmed'&&!o.fiscalControl?.sale;
+    const safeManual=['queued','blocked'].includes(draft.status);
+    const recoverable=['attention','created'].includes(draft.status);
+    const button=(action,title)=>`<button type="button" class="btn btn-secondary" data-sale-draft-action="${action}">${title}</button>`;
+    return `<div class="notice" data-sale-draft-status="${esc(draft.status)}">
+      <b>Minimax nacrt · ${esc(state)}</b><p>Osnov za račun: ${esc(draft.reference)}</p>
+      ${draft.link?`<p><a class="admin-link" href="${esc(draft.link)}" target="_blank" rel="noopener noreferrer">Otvori nacrt u Minimax-u</a></p>`:''}
+      ${draft.status==='verified'&&available?'<p>Pri otpremi u Minimax-u proveri datum prometa, stavke, iznos i način plaćanja. Klikni Izdaj, pa poveži originalni fiskalni PDF ispod.</p>':''}
+      ${o.status==='cancelled'&&(draft.link||recoverable||draft.status==='sending')?'<p>Porudžbina je otkazana. Proveri nacrt pod navedenim osnovom pre bilo kakvog izdavanja.</p>':''}
+      ${draft.error?`<p>Oznaka za proveru: ${esc(draft.error)}.</p>`:''}
+      ${draft.status==='attention'?'<p>Pronađi osnov za račun u Minimax-u. Nakon neizvesnog ishoda proverava se postojeći nacrt.</p>':''}
+      ${draft.connected?`<div class="admin-action-row">${pending?button('refresh','Osveži status'):''}
+        ${available&&draft.status==='blocked'?button('retry','Ponovi pripremu nacrta'):''}
+        ${available&&safeManual?button('manual','Pređi na ručni unos'):''}
+        ${recoverable&&(!draft.link?'<label>ID postojećeg nacrta <input inputmode="numeric" pattern="[0-9]+" data-sale-draft-id></label>':'')}
+        ${recoverable?button('verify','Proveri postojeći nacrt'):''}</div>`:''}
+    </div>`;
+  }
+
+  function bindMinimaxSalePanel(o){
+    const panel=detail.querySelector('[data-sale-draft-panel]');
+    if(!panel)return;
+    const path='/admin/orders/'+encodeURIComponent(o.id)+'/minimax-sale-draft';
+    const delay=(draft,left)=>{
+      if(left>0&&draft?.connected&&['queued','sending','created'].includes(draft.status))setTimeout(()=>{
+        if(panel.isConnected&&!panel.classList.contains('admin-busy'))refresh(left-1);
+      },3500);
+    };
+    const refresh=async(left=0,body)=>{
+      if(!panel.isConnected)return;
+      setBusy(panel,true);
+      try{
+        const data=await api(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+        if(panel.isConnected){
+          panel.innerHTML=minimaxSalePanel(o,data.draft);
+          delay(data.draft,left);
+        }
+      }catch(error){if(panel.isConnected)notify(error.message);}
+      finally{setBusy(panel,false);}
+    };
+    panel.addEventListener('click',event=>{
+      const control=event.target.closest('[data-sale-draft-action]');
+      if(!control)return;
+      const action=control.dataset.saleDraftAction;
+      if(action==='refresh'){refresh(3);return;}
+      const invoiceId=panel.querySelector('[data-sale-draft-id]')?.value;
+      if(action==='verify'&&invoiceId!==undefined&&!/^[1-9]\d*$/.test(invoiceId)){notify('Unesite ID postojećeg nacrta iz Minimax-a.');return;}
+      refresh(3,{action,invoiceId});
+    });
+    delay(o.minimaxSaleDraft,4);
+  }
+
   function fiscalPanel(o){
     const f=o.fiscalControl;if(!f?.required)return '';
     const preciseMoney=v=>new Intl.NumberFormat('sr-RS',{minimumFractionDigits:2,maximumFractionDigits:2}).format(v)+' RSD';
@@ -275,7 +333,7 @@
       <div class="field wide"><label>Beleška o dokumentu *</label><textarea name="reason" minlength="5" maxlength="500" rows="2" required></textarea></div>
       <label class="checkbox wide"><input name="confirmed" type="checkbox" value="yes" required><span>Proverio/la sam originalni fiskalni dokument, PFR broj, iznos, artikle, vrstu dokumenta, način plaćanja i email konkretnog kupca. Ako je izabran Minimax, proverio/la sam da je račun već poslat toj osobi.</span></label>
       <div class="wide"><button class="btn btn-primary" type="submit">Sačuvaj i pošalji fiskalni PDF</button></div></form>`:'';
-    return `<section class="admin-box" data-fiscal-panel><h3>Fiskalni račun</h3><p>Ovde povezujete već izdat račun iz Minimax-a. Panel ne izdaje račun niti automatski proverava njegovu autentičnost. NBS IPS QR služi za uplatu i čuva se odvojeno od fiskalnog dokumenta.</p>${summary(f.sale,'Prodaja','sale')}${summary(f.refund,'Puna refundacija','refund')}
+    return `<section class="admin-box" data-fiscal-panel><h3>Fiskalni račun</h3><p>Ovde povezujete već izdat račun iz Minimax-a. Panel ne izdaje račun niti automatski proverava njegovu autentičnost. NBS IPS QR služi za uplatu i čuva se odvojeno od fiskalnog dokumenta.</p>${o.minimaxSaleDraft?`<div data-sale-draft-panel>${minimaxSalePanel(o,o.minimaxSaleDraft)}</div>`:''}${summary(f.sale,'Prodaja','sale')}${summary(f.refund,'Puna refundacija','refund')}
       ${f.preparationError?`<p class="notice">${esc(f.preparationError)}</p>`:`<div class="admin-stock-table-wrap" role="region" aria-label="Priprema stavki za Minimax" tabindex="0"><table class="admin-stock-table" data-fiscal-invoice-rows><caption>Priprema za unos u Minimax · sačuvane cene sa PDV-om</caption><thead><tr><th scope="col">Šifra</th><th scope="col">Artikal</th><th scope="col" class="stock-number">Kol.</th><th scope="col" class="stock-number">Cena sa PDV</th><th scope="col" class="stock-number">Iznos</th></tr></thead><tbody>${f.invoiceRows.map(r=>`<tr><th scope="row">${esc(r.sku)}</th><td>${esc(r.name)}</td><td class="stock-number">${esc(r.qty)}</td><td class="stock-number">${esc(preciseMoney(r.price))}</td><td class="stock-number">${esc(preciseMoney(r.value))}</td></tr>`).join('')}</tbody></table></div><p>Ovo je priprema stavki, a ne izdat račun. Poreska podešavanja i način plaćanja proverite u Minimax-u.</p>`}
       <p><strong>${f.ready?'Račun je evidentiran i slanje je potvrđeno za nastavak isporuke.':f.refund?'Evidentirana je refundacija; slanje robe je zaustavljeno.':'Pre predaje robe povežite račun i proverite slanje kupcu.'}</strong></p>
       ${f.sale?form?`<details><summary>Evidentiraj punu refundaciju iz Minimax-a</summary><p>Prvo uradite punu refundaciju u Minimax-u. Ovim se beleži dokument i veza sa originalom; naplata i povrat robe vode se posebno.</p>${form}</details>`:'':form}</section>`;
