@@ -180,3 +180,20 @@ test('confirmation and email still work without Minimax credentials or when prod
     assert.equal(h.external.requests.length,0);
   }
 });
+
+test('33 and 50 packages create exactly one unissued Minimax draft with correct quantity and saved shipping',async()=>{
+  for(const [qty,shipping] of [[33,1247],[50,1436]]){
+    const h=scenario();await h.add(orderId,{local:false});
+    const goods=qty*299;
+    h.sql.prepare('UPDATE orders SET items_json=?,goods_total=?,shipping=?,total=? WHERE id=?').run(
+      JSON.stringify([{sku:'10306',name:'So',qty,unitPrice:299,lineTotal:goods}]),goods,shipping,goods+shipping,orderId);
+    assert.equal((await h.confirm()).status,200);
+    await Promise.all([h.flush(),h.flush()]);
+    assert.equal(h.job().status,'verified');assert.equal(h.countPosts(),1);
+    const p=h.external.payload;
+    assert.equal(p.Status,'O');
+    assert.deepEqual(p.IssuedInvoiceRows.map(r=>[r.ItemCode,r.Quantity,r.PriceWithVAT]),[['10306',qty,299],['DOSTAVA',1,shipping]]);
+    assert.equal(p.IssuedInvoicePaymentMethods[0].Amount,goods+shipping);
+    assert.equal((await h.get(orderId)).fiscalControl.sale,null);
+  }
+});
