@@ -2,7 +2,7 @@ export const quoteLabel = "Cene po upitu";
 
 export const bags = {
   "premium": "Brendirana premijum kesa",
-  "gift-box-3": "Gift Box 3 + premijum kesa",
+  "gift-box-3": "Gift Box sa premijum kesom",
   "individual": "Pojedinačno, bez kese"
 };
 
@@ -11,6 +11,7 @@ export const packages = [
     "id": "P01",
     "name": "Zlatna radost",
     "alcohol": true,
+    "subtitle": "Rakija Radost, praline i med sa zlatom za posebno poslovno hvala.",
     "items": [
       "Rakija Radost, šljiva 7 godina, dunja ili kajsija 5 godina",
       "Praline Kazachok",
@@ -27,6 +28,7 @@ export const packages = [
     "id": "P02",
     "name": "Gurmanski potpis",
     "alcohol": true,
+    "subtitle": "Cvet soli Solana Nin i med sa zlatom daju kontrast rakiji Radost i Réel čokoladi.",
     "items": [
       "Rakija Radost, šljiva 7 godina, dunja ili kajsija 5 godina",
       "Reel Chocolate čokolada",
@@ -44,6 +46,7 @@ export const packages = [
     "id": "P03",
     "name": "Vreme za uživanje",
     "alcohol": true,
+    "subtitle": "Deurić Merlot i Réel čokolada za trenutak predaha, uz termos bocu sa vašim logotipom za svaki dan.",
     "items": [
       "Vino Deurić Merlot, 0,75 l",
       "Réel čokolada sa brendiranom trakom",
@@ -60,8 +63,9 @@ export const packages = [
     "id": "P04",
     "name": "Darovi ukusa",
     "alcohol": true,
+    "subtitle": "Deurić Merlot, četiri meda Plodovi Srbije i Réel čokolada za poklon koji se rado deli.",
     "items": [
-      "Vino Deurić Merlot",
+      "Vino Deurić Merlot, 0,75 l",
       "Set medova Plodovi Srbije, 4 × 30 g",
       "Reel Chocolate čokolada"
     ],
@@ -75,6 +79,7 @@ export const packages = [
   {
     "id": "P05",
     "name": "Slatka pauza",
+    "subtitle": "Dve Réel čokolade za deljenje i termos boca koja ide sa vama na posao.",
     "items": [
       "Dve Reel Chocolate čokolade",
       "Brendirana termos boca CALDO, 500 ml"
@@ -89,6 +94,7 @@ export const packages = [
   {
     "id": "P06",
     "name": "Ukus Mediterana",
+    "subtitle": "Cvet soli Solana Nin i voćna čokolada donose slatko-slani kontrast uz brendirani termos.",
     "items": [
       "Reel Chocolate čokolada sa liofilizovanim voćem",
       "Cvet soli Solana Nin, 125 g",
@@ -105,6 +111,7 @@ export const packages = [
     "id": "P07",
     "name": "Godina dobrih saradnji",
     "calendar": true,
+    "subtitle": "Kalendar u vašim bojama, termos i Réel čokolada za dobar početak radne godine.",
     "items": [
       "Reel Chocolate čokolada",
       "Brendirana termos boca CALDO, 500 ml",
@@ -122,6 +129,7 @@ export const packages = [
     "name": "Inspiracija za svaki dan",
     "calendar": true,
     "mug": true,
+    "subtitle": "Šolja po izboru, notes, kalendar i Réel čokolada za svaki radni dan, od prve kafe do poslednjeg sastanka.",
     "items": [
       "Bela keramička šolja JAVA SUBLI, 300 ml, sa plutanim dnom",
       "Brendirani stoni kalendar 2027",
@@ -194,7 +202,7 @@ export const singles = [
   {
     "id": "S01",
     "name": "Stoni kalendar 2027",
-    "description": "210 × 148 mm, 27 strana, spiralni povez. Naslovna strana, teme meseci, datumi i kontakti prema dogovoru.",
+    "description": "Dajte klijentima razlog da kalendar drže na stolu cele godine. Format 210 × 148 mm, 27 strana; naslovna, teme meseci, datumi i kontakti po dogovoru.",
     "image": "poklon-1.webp",
     "packaging": [
       "individual",
@@ -204,7 +212,7 @@ export const singles = [
   {
     "id": "S04",
     "name": "Termos boca CALDO",
-    "description": "Termos 500 ml sa laserskom gravurom logotipa.",
+    "description": "Termos od 500 ml za kancelariju i put, sa vašim laserski graviranim logotipom.",
     "packaging": [
       "individual",
       "premium"
@@ -262,7 +270,7 @@ export const singles = [
   {
     "id": "S05",
     "name": "Brendirana čestitka",
-    "description": "Dodatak poklonu sa logotipom, tekstom po dogovoru i potpisom tima."
+    "description": "Zahvalite se u ime tima. Dodajte logo, ličnu poruku i potpis."
   }
 ];
 
