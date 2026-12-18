@@ -180,3 +180,21 @@ test('confirmation and email still work without Minimax credentials or when prod
     assert.equal(h.external.requests.length,0);
   }
 });
+
+test('the dedicated live application can create one draft and stays unavailable in the staging environment',async()=>{
+  const production=scenario();
+  production.ctx.env.MINIMAX_USERNAME='adriatic-webshop-live';
+  await production.add(orderId,{local:false});
+  assert.equal((await production.confirm()).status,200);
+  await production.flush();
+  assert.equal(production.job().status,'verified');
+  assert.equal(production.countPosts(),1);
+  assert.equal((await production.get(orderId)).fiscalControl.sale,null);
+
+  const staging=scenario();
+  Object.assign(staging.ctx.env,{MINIMAX_USERNAME:'adriatic-webshop-live',MINIMAX_ENV:'staging'});
+  await staging.add(orderId,{local:false});
+  assert.equal((await staging.confirm()).status,200);
+  assert.equal(staging.job(),undefined);
+  assert.equal(staging.external.requests.length,0);
+});

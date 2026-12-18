@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.0",
+        version: "4.15.1",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -2445,7 +2445,11 @@ async function mmStagingEnabled(env) {
   try {return (await env.DB.prepare("SELECT name FROM minimax_environment WHERE id=1").first())?.name==='minimax-staging';} catch {return false;}
 }
 function mmCredentialsReady(env) {
-  return env.MINIMAX_USERNAME==='adriatic-webshop' && ['MINIMAX_CLIENT_ID','MINIMAX_CLIENT_SECRET','MINIMAX_USERNAME','MINIMAX_PASSWORD'].every(k=>typeof env[k]==='string' && env[k].length>0 && env[k].length<=2000);
+  const currentUsername=env.MINIMAX_USERNAME==='adriatic-webshop';
+  const productionUsername=env.MINIMAX_USERNAME==='adriatic-webshop-live' && firstSaleEnabled(env) &&
+    env.MINIMAX_AUTO_DRAFTS==='yes' && env.MINIMAX_ENV!=='staging';
+  return (currentUsername||productionUsername) && ['MINIMAX_CLIENT_ID','MINIMAX_CLIENT_SECRET','MINIMAX_PASSWORD']
+    .every(key=>typeof env[key]==='string' && env[key].length>0 && env[key].length<=2000);
 }
 async function mmEnsureSchema(db) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS minimax_drafts (
