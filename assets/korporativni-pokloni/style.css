@@ -58,6 +58,7 @@ dialog{border:1px solid #7b6846;padding:0;max-width:980px;width:92vw;max-height:
   .hero-photo{aspect-ratio:3/2}
   .bag-grid,.single-grid{grid-template-columns:1fr}
 }
-.wine-reference{display:flex;gap:12px;align-items:center;width:max-content;max-width:100%;font-size:14px;color:var(--ink)}
-.wine-reference img{width:25px;height:82px;object-fit:contain;background:#fff}
-.wine-reference small{display:block;color:var(--muted)}
+.product-references{display:flex;flex-wrap:wrap;gap:10px 18px;margin-bottom:16px}
+.product-reference{display:flex;gap:9px;align-items:center;max-width:100%;font-size:14px;color:var(--ink)}
+.product-reference img{width:28px;height:82px;object-fit:contain;background:#fff}
+.product-reference small{display:block;color:var(--muted)}

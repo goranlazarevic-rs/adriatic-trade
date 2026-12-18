@@ -2,10 +2,15 @@ import { buildInquiryMailto } from './mailto.mjs';
 import { bags, mugs, mugName, packages, quoteLabel, singles, smallPackages } from './catalog.mjs';
 
 const $ = selector => document.querySelector(selector);
-const withReelLogo=s=>s.replaceAll('Reel Chocolate','<span class="reel-brand" style="display:inline-flex;align-items:center;gap:.35em;vertical-align:middle;white-space:nowrap"><img src="https://www.reelchocolate.com/themes/custom/reel/logo.svg" alt="" width="30" height="30" loading="lazy" referrerpolicy="no-referrer" style="width:30px;height:30px;object-fit:contain;flex:none">Reel Chocolate</span>');
 const assetPath = new URL('./assets/', import.meta.url).pathname;
-const imageUrl = name => `${assetPath}${name}?v=premijum-2`;
+const imageUrl = name => `${assetPath}${name}?v=premijum-3`;
 const quoteKey = 'adriatic-quote-v1';
+const makerPhotos = [
+  { match: /Deurić Merlot/i, image: 'deuric-merlot-original.webp', alt: 'Originalna boca vina Deurić Merlot',
+    name: 'Deurić Merlot, 0,75 l', caption: 'Fotografija vinarije', url: 'https://shop.vinarijadeuric.com/proizvod/merlot/' },
+  { match: /r[eé]el/i, image: 'reel-chocolate-original.webp', alt: 'Originalna Réel čokolada sa zlatnim logotipom na pakovanju',
+    name: 'Réel Chocolate', caption: 'Primer originalne ambalaže', url: 'https://www.reelchocolate.com/cokolade/cokoladne-table/crna-cokolada/100-ljubav' },
+];
 const products = new Map([
   ...packages.map(item => [item.id, { ...item, type: 'package' }]),
   ...smallPackages.map(item => [item.id, { ...item, type: 'small' }]),
@@ -96,18 +101,19 @@ function openDetail(id, mugId) {
   const mug = getMug(mugId);
   const showMugImage = id === 'S02' || item.type === 'small';
   const image = showMugImage ? mug.image : item.image;
-  const hasMerlot = item.id === 'P03' || item.id === 'P04';
+  const references = makerPhotos.filter(photo => item.items?.some(entry => photo.match.test(entry)));
   $('#detail-content').innerHTML = `
     <div class="detail-layout${image ? '' : ' text-only'}">
       ${image ? `<img id="detail-image" src="${imageUrl(image)}" width="1150" height="768" alt="${showMugImage ? mugName(mug) : item.name}">` : ''}
       <div class="detail-info">
         <p class="eyebrow">${item.id} / PERSONALIZOVANI POKLON</p>
         <h2 id="detail-title">${item.name}</h2>
-        ${isPackage ? `<ul>${item.items.map((entry, index) => `<li${item.mug && index === 0 ? ' id="package-mug"' : ''}>${withReelLogo(entry)}</li>`).join('')}</ul>` : `<p>${item.description ?? item.desc}</p>`}
-        ${hasMerlot ? `<a class="wine-reference" href="https://shop.vinarijadeuric.com/proizvod/merlot/" target="_blank" rel="noopener">
-          <img src="${imageUrl('deuric-merlot-original.webp')}" width="193" height="720" alt="Originalna boca vina Deurić Merlot sa crnom etiketom">
-          <span>Deurić Merlot, 0,75 l <small>Fotografija vinarije</small></span>
-        </a>` : ''}
+        ${isPackage ? `<ul>${item.items.map((entry, index) => `<li${item.mug && index === 0 ? ' id="package-mug"' : ''}>${entry}</li>`).join('')}</ul>` : `<p>${item.description ?? item.desc}</p>`}
+        ${references.length ? `<div class="product-references">${references.map(photo => `
+          <a class="product-reference" href="${photo.url}" target="_blank" rel="noopener">
+            <img src="${imageUrl(photo.image)}" alt="${photo.alt}">
+            <span>${photo.name}<small>${photo.caption}</small></span>
+          </a>`).join('')}</div>` : ''}
         ${item.packaging.length > 1
           ? `<label>Izaberite ambalažu<select id="bag-select">${item.packaging.map(bag => `<option value="${bag}">${bags[bag]}</option>`).join('')}</select></label>`
           : `<p class="fine">${bags[item.packaging[0]]}</p>`}
