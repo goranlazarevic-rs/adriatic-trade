@@ -20,7 +20,7 @@ function scenario(){
     MINIMAX_USERNAME:'adriatic-webshop',MINIMAX_PASSWORD:'synthetic'});
   h.ctx.URLSearchParams=URLSearchParams;
   vm.runInContext('globalThis.flush=id=>flushMinimaxSaleDrafts(env,id);',h.ctx);
-  const external={requests:[],payload:null,loseReply:false,wrongMethod:false,wrongItem:false,beforeWrite:null};
+  const external={requests:[],payload:null,loseReply:false,wrongMethod:false,wrongItem:false,missingCustomerAddress:false,beforeWrite:null};
   const original=h.ctx.fetch;
   const response=value=>Response.json(value);
   h.ctx.fetch=async (url,options)=>{
@@ -33,6 +33,8 @@ function scenario(){
       {PaymentMethodId:622053,Name:'Tekući račun'},{PaymentMethodId:external.wrongMethod?1:622057,Name:'Drugo'}]});
     if(path==='orgs/81179/document-numbering')return response({Rows:[
       {DocumentNumberingId:77630,Code:'1428454-1',Document:'IR',Usage:'D'}]});
+    if(path==='orgs/81179/customers/9775669')return response({CustomerId:9775669,Name:'Fizičko lice',
+      Address:external.missingCustomerAddress?'':'/',PostalCode:'21208',City:'Sremska Kamenica',Country:{ID:3}});
     if(path.startsWith('orgs/81179/items/')){
       const id=Number(path.split('/').at(-1));
       if(external.beforeWrite)await external.beforeWrite();
@@ -40,6 +42,9 @@ function scenario(){
     }
     if(path==='orgs/81179/issuedinvoices'&&options.method==='POST'){
       external.payload=JSON.parse(options.body);
+      if(['AddresseeName','AddresseeAddress','AddresseePostalCode','AddresseeCity'].some(key=>!external.payload[key])){
+        return Response.json({error:'Required addressee field'},{status:400});
+      }
       if(external.loseReply)throw Error('Network failure after Minimax accepted the draft');
       return new Response(null,{status:201,headers:{Location:`${prefix}orgs/81179/issuedinvoices/${apiId}?id=${apiId}`}});
     }
@@ -66,6 +71,8 @@ test('confirmation creates one draft with saved goods and COD delivery; repeat c
   assert.equal(p.Status,'O');
   assert.equal(p.DocumentNumbering.ID,77630);
   assert.equal(p.Customer.ID,9775669);
+  assert.deepEqual([p.AddresseeName,p.AddresseeAddress,p.AddresseePostalCode,p.AddresseeCity,p.AddresseeCountry.ID],
+    ['Fizičko lice','/','21208','Sremska Kamenica',3]);
   assert.equal(p.DocumentReference,'WEBSHOP:'+orderId);
   assert.deepEqual(p.IssuedInvoiceRows.map(r=>[r.ItemCode,r.Quantity,r.PriceWithVAT,r.Warehouse?.ID??null]),[['10306',2,299,40999],['DOSTAVA',1,524,null]]);
   assert.deepEqual(p.IssuedInvoicePaymentMethods,[{PaymentMethod:{ID:622057},Amount:1122,AmountInDomesticCurrency:1122,AlreadyPaid:'N'}]);
@@ -128,7 +135,8 @@ test('lost Minimax reply locks creation; reconciliation verifies the original by
   assert.equal(h.countPosts(),1);
 });
 
-for(const [setting,error] of [['wrongMethod','MINIMAX_PAYMENT_MAPPING'],['wrongItem','MINIMAX_ITEM_MAPPING']]){
+for(const [setting,error] of [['wrongMethod','MINIMAX_PAYMENT_MAPPING'],['wrongItem','MINIMAX_ITEM_MAPPING'],
+  ['missingCustomerAddress','MINIMAX_CUSTOMER_ADDRESS_REQUIRED']]){
   test(`failed read-only validation ${setting} does not write a draft; explicit retry can continue`,async()=>{
     const h=scenario();
     await h.add(orderId,{local:false});
