@@ -6,6 +6,7 @@
   const LOCAL_IPS_PAYMENTS=['Lična dostava — IPS na račun','Lična dostava — uplata na račun (NBS IPS QR)',LOCAL_IPS_AT_HANDOVER];
   const LOCAL_BANK_PAYMENT='Lična dostava — uplata na račun';
   const LOCAL_BANK_PAYMENTS=[...LOCAL_IPS_PAYMENTS,LOCAL_BANK_PAYMENT];
+  const DISPATCH_ORIGIN='Bulevar oslobođenja 30A, kancelarija 15, Novi Sad';
   const login=document.querySelector('[data-admin-login]');
   const app=document.querySelector('[data-admin-app]');
   const loginForm=document.querySelector('[data-admin-login-form]');
@@ -155,7 +156,12 @@
 
   async function openOrder(id){
     selectedId=id;renderList();detail.innerHTML='<div class="admin-empty admin-empty-large">Učitavanje porudžbine...</div>';
-    try{const data=await api('/admin/orders/'+encodeURIComponent(id));renderDetail(data.order)}catch(err){detail.innerHTML=`<div class="admin-empty admin-empty-large">${esc(err.message)}</div>`}
+    try{
+      const data=await api('/admin/orders/'+encodeURIComponent(id));
+      if(selectedId===id)renderDetail(data.order);
+    }catch(err){
+      if(selectedId===id)detail.innerHTML=`<div class="admin-empty admin-empty-large">${esc(err.message)}</div>`;
+    }
   }
 
   function renderDetail(o){
@@ -216,6 +222,14 @@
       <div class="admin-box"><h3>Isporuka</h3><div class="admin-info">${row('Način',o.delivery.method)}${row('Adresa',address)}${row('Napomena',o.delivery.note||'—')}${row('Plaćanje',o.payment||'Pouzećem')}</div></div></div>
       <div class="admin-items"><div class="admin-item admin-item-head"><div>Proizvod</div><div>Kol.</div><div>Iznos</div></div>${items}</div>
       <div class="admin-totals"><div class="admin-total-row"><span>Vrednost robe</span><strong>${esc(money(o.goodsTotal))}</strong></div><div class="admin-total-row"><span>Dostava</span><strong>${o.shipping===0?'Besplatna':esc(money(o.shipping))}</strong></div><div class="admin-total-row final"><span>Ukupno</span><span>${esc(money(o.total))}</span></div></div>
+      <section class="admin-box">
+        <h3>Otpremnica</h3>
+        <div class="admin-ship-form">
+          <label class="field wide">Mesto otpreme <input type="text" value="${esc(DISPATCH_ORIGIN)}" maxlength="160" data-dispatch-origin></label>
+          ${o.delivery.method==='Paketomat'&&!o.delivery.address?`<label class="field wide">Lokacija paketomata <input type="text" maxlength="160" data-dispatch-locker></label>`:''}
+          <div class="wide"><button class="btn btn-secondary" type="button" data-dispatch-note>Štampaj otpremnicu</button></div>
+        </div>
+      </section>
       ${o.minimax?.enabled?'<section class="admin-box" data-minimax-panel aria-live="polite"><h3>Minimax · probni nacrt</h3><p>Učitavanje pregleda…</p></section>':''}
       ${o.minimax?.enabled?'':fiscalPanel(o)}
       ${o.minimax?.enabled?'':actions}
@@ -242,6 +256,7 @@
     });
     detail.querySelector('[data-email-retry]')?.addEventListener('click',async()=>{setBusy(detail,true);try{const data=await api('/admin/orders/'+encodeURIComponent(o.id)+'/email-retry',{method:'POST'});renderDetail(data.order);notify(data.warning||'Obaveštenja su predata email servisu.',data.emailPending?'':'success')}catch(err){notify(err.message)}finally{setBusy(detail,false)}});
     detail.querySelector('[data-print-label]')?.addEventListener('click',()=>printLabel(o));
+    detail.querySelector('[data-dispatch-note]')?.addEventListener('click',event=>printDispatchNote(o,event.currentTarget));
     detail.querySelector('[data-confirm]')?.addEventListener('click',()=>confirmOrder(o.id));
     detail.querySelector('[data-local-delivery]')?.addEventListener('click',()=>approveLocalDelivery(o.id));
     detail.querySelectorAll('[data-local-payment]').forEach(btn=>btn.addEventListener('click',()=>setLocalPayment(o.id,btn.dataset.localPayment)));
@@ -570,6 +585,49 @@
       <div class="wide"><button class="btn btn-primary" type="submit">Sačuvaj evidenciju</button></div>
     </form><h3>Nalepnica za paket</h3><label>Format <select data-label-size><option value="100x150">100 × 150 mm</option><option value="80x100">80 × 100 mm</option></select></label> <button class="btn btn-secondary" type="button" data-print-label>Štampaj adresnu nalepnicu</button><p>Adresna nalepnica. Kurirska nalepnica sa barkodom biće dostupna nakon povezivanja kurira.</p></div>`;
   }
+  async function printDispatchNote(order,button){
+    const origin=detail.querySelector('[data-dispatch-origin]').value.trim();
+    if(!origin){notify('Unesite mesto otpreme.');return;}
+    const delivery={
+      origin,
+      lockerAddress:detail.querySelector('[data-dispatch-locker]')?.value.trim(),
+      courier:detail.querySelector('[data-ship-form] [name="courier"]')?.value.trim(),
+      trackingNumber:detail.querySelector('[data-ship-form] [name="trackingNumber"]')?.value.trim(),
+    };
+    const preview=window.open('about:blank','_blank');
+    if(preview){
+      preview.opener=null;
+      preview.document.title='Otpremnica';
+      preview.document.body.textContent='Priprema otpremnice…';
+    }
+    button.disabled=true;
+    try{
+      const {createDispatchNote}=await import('/assets/js/admin-dispatch-note.js?v=1');
+      const pdf=await createDispatchNote(order,delivery);
+      if(preview?.closed)return;
+      const url=URL.createObjectURL(pdf);
+      if(preview){
+        preview.location.replace(url);
+        const cleanup=setInterval(()=>{
+          if(preview.closed){clearInterval(cleanup);URL.revokeObjectURL(url);}
+        },30000);
+      }else{
+        const link=document.createElement('a');
+        link.href=url;
+        link.download=`Otpremnica-${order.id}.pdf`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),60000);
+      }
+    }catch(error){
+      preview?.close();
+      notify(error.message||'Otpremnicu nije moguće pripremiti.');
+    }finally{
+      button.disabled=false;
+    }
+  }
+
   function printLabel(o){
     if(['rejected','cancelled'].includes(o.status) || o.operations.fulfillment==='returned') {notify('Ova porudžbina nije za isporuku.');return;}
     const w=window.open('','_blank');if(!w){notify('Dozvolite otvaranje prozora za štampu.');return;}
