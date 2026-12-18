@@ -53,7 +53,7 @@ export function validateSnapshot(order) {
     goods += cents(row.lineTotal);
   }
   demand(units <= 20 && goods === cents(order.goodsTotal), 'GOODS_TOTAL_MISMATCH');
-  demand([0, 42000, 45000].includes(cents(order.shipping)), 'UNSUPPORTED_SHIPPING');
+  demand([0, 37400, 42000, 43800, 45000, 52400, 66100, 87300, 112300, 124700, 143600, 211000].includes(cents(order.shipping)), 'UNSUPPORTED_SHIPPING');
   demand(cents(order.total) === goods + cents(order.shipping), 'ORDER_TOTAL_MISMATCH');
 }
 

@@ -152,11 +152,11 @@ test('preparation does not reprice a saved promotional individual item',()=>{
   const h=harness(),rows=h.ctx.firstSaleInvoiceRows({items:[{sku:'10240',qty:1,unitPrice:499,lineTotal:499}],goodsTotal:499,shipping:420,total:919});
   assert.equal(rows[0].price,499);assert.equal(rows[0].value,499);
 });
-test('new courier shipping is prepared as a 450 RSD fiscal line',()=>{
-  const h=harness(),rows=h.ctx.firstSaleInvoiceRows({items:[{sku:'10306',qty:1,unitPrice:299,lineTotal:299}],goodsTotal:299,shipping:450,total:749});
+for(const shipping of [374,438,450,524,661,873])test('invoice preparation preserves the saved courier charge of '+shipping,()=>{
+  const h=harness(),rows=h.ctx.firstSaleInvoiceRows({items:[{sku:'10306',qty:1,unitPrice:299,lineTotal:299}],goodsTotal:299,shipping,total:299+shipping});
   assert.equal(rows[1].sku,'DOSTAVA');
-  assert.equal(rows[1].price,450);
-  assert.equal(rows[1].value,450);
+  assert.equal(rows[1].price,shipping);
+  assert.equal(rows[1].value,shipping);
 });
 
 for(const [name,change] of [

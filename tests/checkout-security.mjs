@@ -30,7 +30,7 @@ test('concurrent submissions cannot exceed five per IP per hour, duplicate is al
  assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM security_order_attempts WHERE created_at=?').get(now).n,1);
 });
 test('server ignores tampered prices, total and payment, rejects unknown SKU and excess quantity',()=>{
- const h=harness(),b=body();b.items[0].unitPrice=1;b.total=1;b.shipping=0;b.payment='Lična dostava — gotovina';const v=h.ctx.validateOrder(b);assert.equal(v.ok,true);const o=h.ctx.buildOrder(v.data);assert.equal(o.goodsTotal,299);assert.equal(o.shipping,450);assert.equal(o.total,749);assert.equal(o.payment,'Pouzećem');
+ const h=harness(),b=body();b.items[0].unitPrice=1;b.total=1;b.shipping=0;b.payment='Lična dostava — gotovina';const v=h.ctx.validateOrder(b);assert.equal(v.ok,true);const o=h.ctx.buildOrder(v.data);assert.equal(o.goodsTotal,299);assert.equal(o.shipping,438);assert.equal(o.total,737);assert.equal(o.payment,'Pouzećem');
  for(const items of [[{sku:'bad',qty:1}],[{sku:'10306',qty:11}],[{sku:'10306',qty:6},{sku:'10306',qty:6}]])assert.equal(h.ctx.validateOrder(body(items)).ok,false);
 });
 test('frontend/backend catalog, bundles and promotion boundaries match Belgrade local dates',()=>{
@@ -42,8 +42,17 @@ test('frontend/backend catalog, bundles and promotion boundaries match Belgrade 
   const date=new Date(instant);h.ctx.date=date;ui.date=date;const active=vm.runInContext('promoActive(PROMOTIONS["10240"],belgradeDateKey(date))',ui);assert.equal(vm.runInContext('currentProductPrice("10240",date)',h.ctx),expected);assert.equal(active?499:550,expected);
  }
 });
-test('the initial courier tariff is fixed across the former free-shipping threshold',()=>{
+test('the weight tier applies across the former free-shipping threshold',()=>{
  const h=harness();const products=vm.runInContext('PRODUCTS',h.ctx);const old=products['10086'].price;
  // Boundary values use a controlled catalog price; no production fixture is written.
- for(const amount of [3499,3500,3501]){products['10086'].price=amount;const o=h.ctx.buildOrder(h.ctx.validateOrder(body([{sku:'10086',qty:1}])).data);assert.equal(o.goodsTotal,amount);assert.equal(o.shipping,450);assert.equal(o.total,amount+450);}products['10086'].price=old;
+ for(const amount of [3499,3500,3501]){products['10086'].price=amount;const o=h.ctx.buildOrder(h.ctx.validateOrder(body([{sku:'10086',qty:1}])).data);assert.equal(o.goodsTotal,amount);assert.equal(o.shipping,374);assert.equal(o.total,amount+374);}products['10086'].price=old;
+});
+
+test('weight thresholds include the upper endpoint and change at the next basket weight',()=>{
+ const h=harness();
+ const cart=(zip,flower)=>[...(zip?[{sku:'10306',qty:zip}]:[]),...(flower?[{sku:'10086',qty:flower}]:[])];
+ for(const [zip,flower,shipping] of [[0,5,374],[0,6,438],[1,4,438],[1,5,524],[3,2,524],[3,3,661],[8,2,661],[8,3,873]]){
+  const order=h.ctx.buildOrder(h.ctx.validateOrder(body(cart(zip,flower))).data);
+  assert.equal(order.shipping,shipping);
+ }
 });
