@@ -256,7 +256,7 @@
     });
     detail.querySelector('[data-email-retry]')?.addEventListener('click',async()=>{setBusy(detail,true);try{const data=await api('/admin/orders/'+encodeURIComponent(o.id)+'/email-retry',{method:'POST'});renderDetail(data.order);notify(data.warning||'Obaveštenja su predata email servisu.',data.emailPending?'':'success')}catch(err){notify(err.message)}finally{setBusy(detail,false)}});
     detail.querySelector('[data-print-label]')?.addEventListener('click',()=>printLabel(o));
-    detail.querySelector('[data-dispatch-note]').addEventListener('click',event=>printDispatchNote(o,event.currentTarget));
+    detail.querySelector('[data-dispatch-note]')?.addEventListener('click',event=>printDispatchNote(o,event.currentTarget));
     detail.querySelector('[data-confirm]')?.addEventListener('click',()=>confirmOrder(o.id));
     detail.querySelector('[data-local-delivery]')?.addEventListener('click',()=>approveLocalDelivery(o.id));
     detail.querySelectorAll('[data-local-payment]').forEach(btn=>btn.addEventListener('click',()=>setLocalPayment(o.id,btn.dataset.localPayment)));
