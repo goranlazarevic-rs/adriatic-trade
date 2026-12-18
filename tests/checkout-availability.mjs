@@ -26,7 +26,7 @@ const count=h=>h.sql.prepare('SELECT COUNT(*) n FROM orders').get().n;
 function noAcceptance(h){assert.equal(count(h),0);assert.equal(h.state.emails.length,0);}
 
 test('public availability shows only the checkout assortment and the current order limit',async()=>{
- const h=setup({quantity:20});
+ const h=setup({quantity:80});
  const publicStatus=()=>h.ctx.run(new Request('https://test/availability',{headers:{Origin:'https://adriatictrade.rs'}}));
  h.ctx.env.CHECKOUT_SKUS=launchSkus;
  assert.equal((await publicStatus()).status,503);
@@ -40,13 +40,25 @@ test('public availability shows only the checkout assortment and the current ord
   {maxGrams:5000,fee:661},{maxGrams:10000,fee:873},{maxGrams:15000,fee:1123},
   {maxGrams:20000,fee:1247},{maxGrams:30000,fee:1436},{maxGrams:50000,fee:2110}
  ],netGramsBySku:{10086:100,10012:125,10306:600,10307:600,10240:500,'PKT-PROBA':1300,'PKT-GURMAN':1800,'PKT-KOMPLET':725}};
- assert.deepEqual(await response.json(),{ok:true,mode:'open',products:{10086:0,10012:2,10306:10},shipping});
+ assert.deepEqual(await response.json(),{ok:true,mode:'open',products:{10086:0,10012:2,10306:50},shipping});
  assert.equal((await call(h,body([{sku:'10012',qty:2}],'availability-test-0001',374))).status,201);
  assert.equal((await (await publicStatus()).json()).products['10012'],0);
  h.sql.exec("UPDATE checkout_intake SET mode='paused'");
  assert.deepEqual(await (await publicStatus()).json(),{ok:true,mode:'paused',products:{10086:0,10012:0,10306:0},shipping});
 });
 
+test('large checkout reserves exactly 33 or 50 units and rejects quantities exceeding the actual quota',async()=>{
+ for(const [qty,fee] of [[33,1247],[50,1436]]){
+  const h=setup({quantity:60});h.sql.exec(adminMigration);h.ctx.env.CHECKOUT_SKUS=launchSkus;
+  const b=body([{sku:'10306',qty}], 'large-checkout-'+qty,fee);
+  assert.equal((await call(h,b)).status,201);
+  assert.equal(remaining(h),60-qty);assert.equal(count(h),1);
+  assert.equal((await call(h,b)).status,200);assert.equal(remaining(h),60-qty);
+ }
+ const h=setup({quantity:32});h.sql.exec(adminMigration);h.ctx.env.CHECKOUT_SKUS=launchSkus;
+ assert.equal((await call(h,body([{sku:'10306',qty:33}],'large-checkout-too-low',1247))).status,409);
+ assert.equal(remaining(h),32);noAcceptance(h);
+});
 test('courier checkout requires the current quote and charges the tier above 5 kg',async()=>{
  const h=setup();h.ctx.env.CHECKOUT_SKUS=launchSkus;
  const items=[{sku:'10306',qty:9},{sku:'10086',qty:2}];
