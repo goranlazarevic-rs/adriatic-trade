@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.1",
+        version: "4.15.2",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -1144,7 +1144,8 @@ const BUNDLE_COMPONENTS = {
 const PHYSICAL_SKUS = Object.keys(PRODUCTS).filter(sku=>!Object.hasOwn(BUNDLE_COMPONENTS,sku));
 const MAX_QUOTA = 10000;
 const MAX_QUOTA_INCREASE = 100;
-const MAX_ORDER_QUANTITY_PER_SKU = 10;
+const MAX_ORDER_QUANTITY_PER_SKU = 50;
+const MAX_ORDER_TOTAL_QUANTITY = 50;
 
 function checkoutAssortment(env) {
   if (env.CHECKOUT_SKUS === undefined) return null;
@@ -2095,7 +2096,8 @@ function validateOrder(body) {
 
   const items = [...merged.entries()].map(([sku, qty]) => ({ sku, qty }));
 
-  if (items.reduce((sum, x) => sum + x.qty, 0) > 30) return fail("Porudžbina sadrži previše stavki.");
+  if (items.reduce((sum, x) => sum + x.qty, 0) > MAX_ORDER_TOTAL_QUANTITY) return fail("Možete poručiti najviše 50 pakovanja po porudžbini.");
+  if (!COURIER_WEIGHT_TIERS.some(tier=>orderNetGrams(items)<=tier.maxGrams)) return fail("Težina porudžbine premašuje raspoložive razrede dostave.");
 
   return {
     ok: true,
@@ -2579,7 +2581,7 @@ function mmReservationUnits(items) {
   const totals=new Map(),seen=new Set();
   const add=(sku,qty)=>{mmDemand(PHYSICAL_SKUS.includes(sku)&&Number.isSafeInteger(qty)&&qty>0&&qty<=10000,'MINIMAX_INVALID_RESERVATIONS');totals.set(sku,(totals.get(sku)||0)+qty);};
   for(const item of items){
-    mmDemand(item&&typeof item.sku==='string'&&!seen.has(item.sku)&&Number.isSafeInteger(item.qty)&&item.qty>0&&item.qty<=20,'MINIMAX_INVALID_RESERVATIONS');seen.add(item.sku);
+    mmDemand(item&&typeof item.sku==='string'&&!seen.has(item.sku)&&Number.isSafeInteger(item.qty)&&item.qty>0&&item.qty<=MAX_ORDER_QUANTITY_PER_SKU,'MINIMAX_INVALID_RESERVATIONS');seen.add(item.sku);
     if(Object.hasOwn(BUNDLE_COMPONENTS,item.sku)){
       mmDemand(typeof item.packageVersion==='string'&&/^v[1-9]\d{0,3}$/.test(item.packageVersion)&&Array.isArray(item.bundleComponents)&&item.bundleComponents.length>0&&item.bundleComponents.length<=5,'MINIMAX_INVALID_RESERVATIONS');
       const parts=new Set();

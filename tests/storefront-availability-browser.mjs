@@ -55,6 +55,22 @@ try{
    assert.equal(await page.locator('[data-add-cart="'+sku+'"]').innerText(),'Nema na stanju');
   }
 
+  h.sql.exec("UPDATE checkout_stock SET remaining=60 WHERE sku='10306'");
+  await page.evaluate(()=>localStorage.setItem('at_cart',JSON.stringify({'10306':32})));
+  await page.goto(local+'/korpa.html');
+  await page.locator('[data-cart-summary]').getByText('1.247 RSD',{exact:true}).waitFor();
+  await page.locator('[data-plus="10306"]').click();
+  assert.equal(await page.locator('[data-cart-list] .qty strong').innerText(),'33');
+  await page.evaluate(()=>localStorage.setItem('at_cart',JSON.stringify({'10306':49})));
+  await page.goto(local+'/korpa.html');
+  await page.locator('[data-plus="10306"]:enabled').waitFor();
+  await page.locator('[data-plus="10306"]').click();
+  assert.equal(await page.locator('[data-cart-list] .qty strong').innerText(),'50');
+  assert.equal(await page.locator('[data-plus="10306"]').isDisabled(),true);
+  await page.locator('[data-cart-summary]').getByText('1.436 RSD',{exact:true}).waitFor();
+  await page.evaluate(()=>localStorage.setItem('at_cart',JSON.stringify({'10306':50,'10086':1})));
+  await page.goto(local+'/korpa.html');
+  await page.getByText('Možete poručiti najviše 50 pakovanja po porudžbini.').waitFor();
   h.sql.exec("UPDATE checkout_stock SET remaining=10 WHERE sku='10306'");
   await page.evaluate(()=>localStorage.setItem('at_cart',JSON.stringify({'10306':9})));
   await page.goto(local+'/korpa.html');
