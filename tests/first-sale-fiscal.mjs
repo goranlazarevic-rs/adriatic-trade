@@ -97,6 +97,41 @@ test('local paid delivery uses the same fiscal gate and keeps payment checks',as
   const h=await firstSaleHarness(true);await record(h,await fiscalForm(h));assert.equal((await h.delivered(h.id,{})).status,409);assert.equal((await h.delivered(h.id,proof)).status,200);
   assert.equal((await h.get(h.id)).operations.paymentStatus,'paid');
 });
+test('IPS at handover keeps payment instructions private until delivery and requires one saved sale',async()=>{
+  const h=harness();h.ctx.env.FIRST_SALE_MODE='manual-minimax';
+  h.id=await h.add(undefined,{local:false});
+  assert.equal((await h.call(h.id,'local-delivery',{})).status,200);
+  assert.equal((await h.call(h.id,'local-payment',{method:'ips_at_handover'})).status,200);
+  const selected=await h.get(h.id);
+  assert.equal(selected.payment,'Lična dostava — IPS pri preuzimanju');
+  assert.equal(selected.shipping,0);
+  assert.equal(selected.total,598);
+  assert.equal((await h.call(h.id,'confirm',{})).status,200);
+  assert.equal((await h.call(h.id,'local-payment',{method:'ips'})).status,409);
+  assert.equal((await h.call(h.id,'local-schedule',schedule)).status,200);
+  assert.equal(h.state.emails.length,2);
+  assert.equal(h.state.emails[0].attachments.length,2);
+  assert.equal(h.state.qrRequests.length,0);
+  for(const email of h.state.emails){
+    assert.match(email.html,/IPS QR kodom pri preuzimanju/);
+    assert.doesNotMatch(email.html,/265201031001135831|Poziv na broj/);
+  }
+
+  const qrResponse=await h.call(h.id,'ips-qr');
+  assert.equal(qrResponse.status,200);
+  assert.equal(qrResponse.headers.get('Content-Type'),'image/png');
+  assert.equal(h.state.qrRequests[0].I,'RSD598,00');
+  assert.equal((await h.delivered(h.id,proof)).status,409);
+  const missingCheck=await fiscalForm(h);
+  missingCheck.delete('advanceResolved');
+  assert.equal((await record(h,missingCheck)).status,400);
+  assert.equal((await record(h,await fiscalForm(h))).status,200);
+  assert.equal((await h.get(h.id)).operations.paymentStatus,'unpaid');
+  assert.equal((await h.delivered(h.id,{})).status,409);
+  assert.equal((await h.delivered(h.id,proof)).status,200);
+  assert.equal(h.sql.prepare('SELECT count(*) n FROM fiscal_documents').get().n,1);
+  assert.equal((await h.get(h.id)).operations.paymentStatus,'paid');
+});
 test('subsequent changed source or refund cannot bypass the guard using direct shipment requests',async()=>{
   const h=await firstSaleHarness();await record(h,await fiscalForm(h));h.sql.exec('UPDATE orders SET total=1000');assert.equal((await ship(h)).status,409);
 });

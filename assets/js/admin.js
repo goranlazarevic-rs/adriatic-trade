@@ -2,6 +2,10 @@
   const minimaxStage=location.hostname==='adriatic-trade-minimax-staging.lakifinance.workers.dev';
   const API=minimaxStage?location.origin:'https://adriatic-trade-orders.lakifinance.workers.dev';
   const KEY=minimaxStage?'at_minimax_stage_token':'at_admin_token';
+  const LOCAL_IPS_AT_HANDOVER='Lična dostava — IPS pri preuzimanju';
+  const LOCAL_IPS_PAYMENTS=['Lična dostava — IPS na račun','Lična dostava — uplata na račun (NBS IPS QR)',LOCAL_IPS_AT_HANDOVER];
+  const LOCAL_BANK_PAYMENT='Lična dostava — uplata na račun';
+  const LOCAL_BANK_PAYMENTS=[...LOCAL_IPS_PAYMENTS,LOCAL_BANK_PAYMENT];
   const login=document.querySelector('[data-admin-login]');
   const app=document.querySelector('[data-admin-app]');
   const loginForm=document.querySelector('[data-admin-login-form]');
@@ -163,14 +167,21 @@
     let actions='';
     const localDeliveryEligible=o.status==='new'&&o.delivery.method==='Dostava na adresu'&&String(o.delivery.city||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase()==='novi sad'&&o.shipping>0;
     const localApproved=(o.events||[]).some(e=>e.event_type==='local_delivery_approved');
-    const ipsPayment=['Lična dostava — IPS na račun','Lična dostava — uplata na račun (NBS IPS QR)'].includes(o.payment);
-    const bankPayment=o.payment==='Lična dostava — uplata na račun';
-    const supportedPayment=ipsPayment||bankPayment;
+    const ipsAtHandover=o.payment===LOCAL_IPS_AT_HANDOVER;
+    const ipsPayment=LOCAL_IPS_PAYMENTS.includes(o.payment);
+    const bankPayment=o.payment===LOCAL_BANK_PAYMENT;
+    const supportedPayment=LOCAL_BANK_PAYMENTS.includes(o.payment);
+    const canChangeLocalPayment=o.operations.paymentStatus==='unpaid'&&(o.status==='new'||!ipsAtHandover);
     const paymentVerified=hasVerifiedBankPayment(o.operations);
     const localPaymentPanel=localApproved?`<div class="notice"><b>Besplatna lična dostava je odobrena.</b> Plaćanje je na račun firme, IPS QR kodom ili bankarskim transferom. ${!supportedPayment?'<br>Ranije izabrani način plaćanja ostaje u istoriji. Izaberite uplatu na račun pre nastavka.':''}</div>
-      ${o.operations.paymentStatus==='unpaid'?`<div class="admin-action-row admin-action-row-secondary"><button class="btn ${ipsPayment?'btn-primary':'btn-secondary'}" type="button" data-local-payment="ips" ${ipsPayment?'disabled':''}>Uplata na račun · NBS IPS QR${ipsPayment?' ✓':''}</button><button class="btn ${bankPayment?'btn-primary':'btn-secondary'}" type="button" data-local-payment="bank_transfer" ${bankPayment?'disabled':''}>Uplata na račun${bankPayment?' ✓':''}</button></div>`:''}
+      ${canChangeLocalPayment?`<div class="admin-action-row admin-action-row-secondary">
+        ${o.status==='new'?`<button class="btn ${ipsAtHandover?'btn-primary':'btn-secondary'}" type="button" data-local-payment="ips_at_handover" ${ipsAtHandover?'disabled':''}>IPS pri preuzimanju${ipsAtHandover?' ✓':''}</button>`:''}
+        <button class="btn ${ipsPayment&&!ipsAtHandover?'btn-primary':'btn-secondary'}" type="button" data-local-payment="ips" ${ipsPayment&&!ipsAtHandover?'disabled':''}>Uplata na račun · NBS IPS QR${ipsPayment&&!ipsAtHandover?' ✓':''}</button>
+        <button class="btn ${bankPayment?'btn-primary':'btn-secondary'}" type="button" data-local-payment="bank_transfer" ${bankPayment?'disabled':''}>Uplata na račun${bankPayment?' ✓':''}</button>
+      </div>`:''}
+      ${ipsAtHandover?'<div class="notice"><b>Fiskalizacija u Minimax-u:</b> Ako do otpreme nema uplate, izdajte jedan račun „Promet – prodaja“ pri otpremi, sa načinom plaćanja „Prenos na račun“. Ako uplata stigne pre otpreme, obradite avans u Minimax-u.</div>':''}
       ${supportedPayment?bankTransferPanel(o):''}
-      ${ipsPayment?`<div class="admin-box" style="margin-top:14px"><h3>IPS QR za kupca</h3><p>Ako je servis dostupan, kupac dobija PNG sliku uz potvrdu. Instrukcije za uplatu na račun dostupne su i bez QR koda.</p><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><img data-ips-qr alt="NBS IPS QR za porudžbinu ${esc(o.id)}" style="width:220px;max-width:100%;background:#fff;border:1px solid #ddd;border-radius:10px;padding:8px"><button class="btn btn-secondary" type="button" data-download-ips>Preuzmi IPS QR</button></div></div>`:''}`:'';
+      ${ipsPayment?`<div class="admin-box" style="margin-top:14px"><h3>IPS QR za kupca</h3><p>${ipsAtHandover?'Pokažite QR kod kupcu pri preuzimanju i proverite priliv na računu firme pre predaje robe.':'Ako je servis dostupan, kupac dobija PNG sliku uz potvrdu. Instrukcije za uplatu na račun dostupne su i bez QR koda.'}</p><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><img data-ips-qr alt="NBS IPS QR za porudžbinu ${esc(o.id)}" style="width:220px;max-width:100%;background:#fff;border:1px solid #ddd;border-radius:10px;padding:8px"><button class="btn btn-secondary" type="button" data-download-ips>Preuzmi IPS QR</button></div></div>`:''}`:'';
     if(o.status==='new')actions=`<div class="admin-actions"><h3>Sledeći korak</h3><p>Proverite podatke i raspoloživost robe. Potvrdom kupac automatski dobija email sa konačnim iznosom.</p>${localDeliveryEligible?`<div class="notice"><b>Adresa je u Novom Sadu.</b> Ako je adresa u užem centru i dostavljate lično, prvo odobrite besplatnu lokalnu dostavu. Ukupan iznos biće umanjen za ${esc(money(o.shipping))}.</div><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-secondary" type="button" data-local-delivery>Odobri besplatnu lokalnu dostavu</button></div>`:localPaymentPanel}<div class="admin-action-row"><button class="btn btn-primary" type="button" data-confirm ${localApproved&&!supportedPayment?'disabled':''}>Potvrdi porudžbinu</button><button class="btn btn-danger" type="button" data-reject>Odbij porudžbinu</button></div></div>`;
     if(o.status==='confirmed'&&localApproved){const s=o.operations?.localDelivery||{};actions=`<div class="admin-actions">${localPaymentPanel}${supportedPayment?`<h3>Dogovor lične isporuke</h3><p>Posle telefonskog/Viber dogovora unesite termin i mesto. Potvrda dogovora šalje se kupcu emailom.</p><form class="admin-ship-form" data-local-schedule-form>
       <div class="field"><label>Datum *</label><input name="date" type="date" value="${esc(s.date||'')}" required></div>
@@ -270,7 +281,7 @@
       ${f.sale?form?`<details><summary>Evidentiraj punu refundaciju iz Minimax-a</summary><p>Prvo uradite punu refundaciju u Minimax-u. Ovim se beleži dokument i veza sa originalom; naplata i povrat robe vode se posebno.</p>${form}</details>`:'':form}</section>`;
   }
   function basicFiscalChecks(o){return `<label class="checkbox wide"><input name="originalUnchanged" type="checkbox" value="yes" required><span>Priložen je neizmenjen originalni Minimax PDF, bez dodavanja ili zamene QR koda.</span></label>
-      ${['Lična dostava — IPS na račun','Lična dostava — uplata na račun (NBS IPS QR)','Lična dostava — uplata na račun'].includes(o.payment)?'<label class="checkbox wide"><input name="advanceResolved" type="checkbox" value="yes" required><span>Proverio/la sam obradu eventualnog avansa i konačnog računa u Minimax-u.</span></label>':''}`;}
+      ${LOCAL_BANK_PAYMENTS.includes(o.payment)?`<label class="checkbox wide"><input name="advanceResolved" type="checkbox" value="yes" required><span>${o.payment===LOCAL_IPS_AT_HANDOVER?'Proverio/la sam da uplata nije primljena pre otpreme ili da je eventualni avans obrađen u Minimax-u.':'Proverio/la sam obradu eventualnog avansa i konačnog računa u Minimax-u.'}</span></label>`:''}`;}
   function fiscalReviewFields(kind){return `<label class="checkbox wide"><input type="checkbox" data-fiscal-review-toggle><span>Želim da evidentiram proveru na portalu Poreske uprave (opciono)</span></label><p class="wide">Provera na portalu nije uslov za čuvanje računa ili isporuku.</p>
     <fieldset data-fiscal-review-fields disabled class="field wide hidden" style="min-width:0"><legend>Ručna provera originala na portalu Poreske uprave</legend><p>Otvorite verifikacioni link ili QR iz originalnog Minimax PDF-a. Proverite da je produkcioni račun važeći i da svi podaci odgovaraju ovoj porudžbini. Predračun, Obuka i Kopija nisu zamena.</p>
     <div class="field"><label for="fiscal-url-${kind}">Verifikacioni link iz originalnog PDF-a *</label><input id="fiscal-url-${kind}" name="verificationUrl" type="url" maxlength="4096" placeholder="https://suf.purs.gov.rs/v/?vl=…" required></div>
@@ -364,7 +375,9 @@
     setBusy(detail,true);
     try{
       const data=await api('/admin/orders/'+encodeURIComponent(id)+'/local-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method})});
-      notify(data.warning||(method==='ips'?'Izabrano je IPS plaćanje na račun.':'Izabrana je uplata na račun.'),data.emailPending?'':'success');
+      const message=method==='ips_at_handover'?'Izabrano je IPS plaćanje pri preuzimanju.':
+        method==='ips'?'Izabrano je IPS plaćanje na račun.':'Izabrana je uplata na račun.';
+      notify(data.warning||message,data.emailPending?'':'success');
       await loadOrders();renderDetail(data.order);
     }catch(err){notify(err.message)}finally{setBusy(detail,false)}
   }
@@ -433,7 +446,7 @@
 
   function hasVerifiedBankPayment(v={}){return v.paymentStatus==='paid'&&v.paymentMethod==='bank_transfer'&&!!(v.paymentVerifiedAt&&v.remittanceDate&&v.paymentReference)}
   function bankTransferPanel(o){const b=o.bankTransfer;if(!b)return '';return `<div class="admin-box" style="margin-top:14px"><h3>Instrukcije za uplatu na račun</h3><div class="admin-info">${row('Primalac',b.payee)}${row('Račun',b.account)}${row('Iznos',money(b.amount))}${row('Šifra plaćanja',b.paymentCode)}${row('Model',b.model)}${row('Poziv na broj',b.reference)}${row('Svrha',b.purpose)}</div><p>Koristite ove podatke i kada IPS QR nije dostupan. Robu predajemo nakon provere uplate.</p></div>`}
-  function cashOnDeliveryAmount(o){return ['Lična dostava — IPS na račun','Lična dostava — uplata na račun (NBS IPS QR)','Lična dostava — uplata na račun'].includes(o.payment)||['paid','refunded'].includes(o.operations.paymentStatus)?0:o.total}
+  function cashOnDeliveryAmount(o){return LOCAL_BANK_PAYMENTS.includes(o.payment)||['paid','refunded'].includes(o.operations.paymentStatus)?0:o.total}
   const opsLabels={pending:'Čeka pripremu',ready:'Spremna za slanje',shipped:'Poslata',delivered:'Isporučena',returned:'Vraćena',failed:'Neuspešna isporuka',unpaid:'Nenaplaćena',paid:'Naplaćena',refunded:'Refundirana',approved:'Proverena — prihvatljiva',rejected:'Proverena — odbijena'};
   function eventNote(e){if(e.event_type!=='operations')return e.note;try{const n=JSON.parse(e.note);return n.actor+' · '+n.reason+' · '+n.changes.map(c=>c.key+': '+(opsLabels[c.before]||c.before||'—')+' → '+(opsLabels[c.after]||c.after||'—')).join('; ')}catch{return e.note}}
   async function loadMinimaxPreview(o){
