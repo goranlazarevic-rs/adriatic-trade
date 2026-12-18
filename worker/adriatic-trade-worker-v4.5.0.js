@@ -86,8 +86,8 @@ const COURIER_WEIGHT_TIERS = [
 const SAVED_SHIPPING_AMOUNTS_CENTS = [0, LEGACY_COURIER_SHIPPING_FEE * 100, 45000,
   ...COURIER_WEIGHT_TIERS.map(({fee})=>fee*100)];
 const MAX_ITEMS = 20;
-const LEGAL_NOTICE_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obavestenje-prodaja-na-daljinu.pdf";
-const WITHDRAWAL_FORM_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obrazac-odustanak.pdf";
+const LEGAL_NOTICE_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obavestenje-prodaja-na-daljinu.pdf?v=20261218";
+const WITHDRAWAL_FORM_URL = "https://adriatictrade.rs/dokumenti/adriatic-trade-obrazac-odustanak.pdf?v=20261218";
 const IPS_ACCOUNT = "265201031001135831";
 const IPS_PAYEE = "ADRIATIC TRADE DOO\r\nCVETNA 6\r\nSREMSKA KAMENICA";
 const IPS_GENERATOR_URL = "https://nbs.rs/QRcode/api/qr/v1/gen/500?lang=sr_RS_Latn";
@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.4",
+        version: "4.15.5",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -2329,7 +2329,7 @@ function emailShell(content) {
         <div style="padding:16px 22px;background:#f7f5f0;color:#70777c;font-size:12px;line-height:1.7;">
           <strong style="color:#4f5c65;">Adriatic Trade d.o.o.</strong><br>
           Cvetna 6, 21208 Sremska Kamenica<br>
-          <a href="mailto:${WEBSHOP_EMAIL}" style="color:#0e3f67;text-decoration:none;">${WEBSHOP_EMAIL}</a> · <a href="tel:+381652169764" style="color:#0e3f67;text-decoration:none;">+381 65 216 9764</a><br>
+          <a href="mailto:${WEBSHOP_EMAIL}" style="color:#0e3f67;text-decoration:none;">${WEBSHOP_EMAIL}</a> · <a href="tel:+381694442121" style="color:#0e3f67;text-decoration:none;">+381 69 444 2121</a><br>
           <a href="https://www.adriatictrade.rs" style="color:#0e3f67;">www.adriatictrade.rs</a>
         </div>
       </div>
