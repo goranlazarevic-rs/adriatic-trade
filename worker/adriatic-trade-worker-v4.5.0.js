@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.3",
+        version: "4.15.4",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -2821,20 +2821,20 @@ function minimaxSalePlan(order) {
 
 async function minimaxSalePreflight(token,order,payload) {
   const items=[...new Map(payload.IssuedInvoiceRows.map(row=>[row.Item.ID,row])).values()];
-  const [orgs,payments,numberings,customer,...catalog]=await Promise.all([
-    mmGet(token,'currentuser/orgs?CurrentPage=1&PageSize=100'),
-    mmGet(token,'orgs/81179/issuedinvoices/paymentmethods?CurrentPage=1&PageSize=100'),
-    mmGet(token,'orgs/81179/document-numbering?CurrentPage=1&PageSize=100&SearchString=1428454-1'),
-    mmGet(token,`orgs/81179/customers/${payload.Customer.ID}`),
-    ...items.map(row=>mmGet(token,`orgs/81179/items/${row.Item.ID}`))
-  ]);
+  const orgs=await mmGet(token,'currentuser/orgs?CurrentPage=1&PageSize=100');
   mmDemand(orgs.Rows?.some(row=>row.Organisation?.ID===81179 && row.APIAccess==='D'),'MINIMAX_ORG_ACCESS_REQUIRED');
+  // Minimax can return 503 for overlapping directory reads for the same draft.
+  const numberings=await mmGet(token,'orgs/81179/document-numbering?CurrentPage=1&PageSize=100&SearchString=1428454-1');
+  mmDemand(numberings.Rows?.some(row=>row.DocumentNumberingId===77630 && row.Code==='1428454-1' && row.Document==='IR' && row.Usage==='D'),'MINIMAX_NUMBERING_MAPPING');
+  const payments=await mmGet(token,'orgs/81179/issuedinvoices/paymentmethods?CurrentPage=1&PageSize=100');
   const payment=minimaxSalePayment(order);
   mmDemand(payments.Rows?.some(row=>row.PaymentMethodId===payment.id && normalizePlace(row.Name)===normalizePlace(payment.name)),'MINIMAX_PAYMENT_MAPPING');
-  mmDemand(numberings.Rows?.some(row=>row.DocumentNumberingId===77630 && row.Code==='1428454-1' && row.Document==='IR' && row.Usage==='D'),'MINIMAX_NUMBERING_MAPPING');
-  mmDemand(catalog.every((item,index)=>item.ItemId===items[index].Item.ID && item.Code===items[index].ItemCode &&
-    item.Usage==='D' && item.VatRate?.ID===4 && item.UnitOfMeasurement==='kom' &&
-    item.ItemType===(item.Code==='DOSTAVA'?'S':'B')),'MINIMAX_ITEM_MAPPING');
+  for(const row of items) {
+    const item=await mmGet(token,`orgs/81179/items/${row.Item.ID}`);
+    mmDemand(item.ItemId===row.Item.ID && item.Code===row.ItemCode && item.Usage==='D' &&
+      item.VatRate?.ID===4 && item.UnitOfMeasurement==='kom' && item.ItemType===(item.Code==='DOSTAVA'?'S':'B'),'MINIMAX_ITEM_MAPPING');
+  }
+  const customer=await mmGet(token,`orgs/81179/customers/${payload.Customer.ID}`);
   // Retail sales use the configured shared customer. Keep checkout contact
   // and delivery details on the order, including orders sent to lockers.
   const fields=[customer.Name,customer.Address,customer.PostalCode,customer.City];
