@@ -406,20 +406,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Prepare synthetic pilot and isolated database
+      - name: Load configuration for existing isolated pilot
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           node tools/minimax-staging/prepare.mjs .minimax-stage
           node tools/minimax-staging/configure.mjs
-          npx --yes wrangler@4 d1 execute adriatic-trade-minimax-staging --remote --config .minimax-stage/wrangler.json --file .minimax-stage/seed.sql
       - name: Deploy isolated pilot only
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --yes wrangler@4 deploy --config .minimax-stage/wrangler.json
-      - name: Pilot next step
+      - name: Verify isolated Minimax API is disabled
         run: |
-          echo "Open the existing isolated pilot. Previously configured ADMIN_TOKEN and MINIMAX secrets stay on that Worker; do not replace them."
-          echo "No Minimax request was made by this deployment. Open /admin.html on the staging Worker."
+          for PATH_SUFFIX in / /admin/availability; do
+            STATUS=$(curl --silent --show-error --max-time 20 --output response.txt --write-out '%{http_code}' "https://adriatic-trade-minimax-staging.lakifinance.workers.dev$PATH_SUFFIX")
+            test "$STATUS" = 503
+            grep -Fxq 'Staging disabled' response.txt
+          done

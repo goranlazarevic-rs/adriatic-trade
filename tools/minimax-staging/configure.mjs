@@ -14,12 +14,13 @@ for(let page=1;page<=100;page++){
 }
 const name='adriatic-trade-minimax-staging';
 const matches=dbs.filter(d=>d.name===name);if(matches.length>1)throw new Error('Ambiguous staging database');
-const db=matches[0]||await request(base,{method:'POST',body:JSON.stringify({name})});
+const db=matches[0];
+if(!db)throw new Error('The existing isolated staging database is required');
 const id=db.uuid||db.id;
 if(!/^[a-f0-9-]{36}$/i.test(id||'')||db.name!==name||dbs.some(d=>d.name==='adriatic-trade-orders-db'&&(d.uuid||d.id)===id))throw new Error('Isolated staging database required');
 fs.writeFileSync('.minimax-stage/wrangler.json',JSON.stringify({name,main:'../worker/minimax-staging.js',account_id:account,
   compatibility_date:'2026-10-02',workers_dev:true,
   assets:{directory:'./assets',binding:'ASSETS',run_worker_first:true,html_handling:'none',not_found_handling:'none'},
   d1_databases:[{binding:'DB',database_name:name,database_id:id}],
-  vars:{MINIMAX_ENV:'staging',MINIMAX_MODE:'draft'}},null,2));
+  vars:{MINIMAX_ENV:'staging',MINIMAX_MODE:'disabled'}},null,2));
 console.log('Isolated staging configuration ready. No production bindings or Minimax secrets in this file.');
