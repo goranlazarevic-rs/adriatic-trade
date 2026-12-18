@@ -21,6 +21,8 @@ function scenario(){
   h.ctx.URLSearchParams=URLSearchParams;
   vm.runInContext('globalThis.flush=id=>flushMinimaxSaleDrafts(env,id);',h.ctx);
   const external={requests:[],payload:null,loseReply:false,wrongMethod:false,wrongItem:false,missingCustomerAddress:false,beforeWrite:null};
+  let numberingInFlight=false;
+  let overlappingDirectoryRead=false;
   const original=h.ctx.fetch;
   const response=value=>Response.json(value);
   h.ctx.fetch=async (url,options)=>{
@@ -28,11 +30,19 @@ function scenario(){
     external.requests.push({url,method:options.method});
     if(url==='https://moj.minimax.rs/RS/AUT/oauth20/token')return response({access_token:'test',token_type:'bearer'});
     const path=url.slice(prefix.length).split('?')[0];
+    if(numberingInFlight && options.method==='GET')overlappingDirectoryRead=true;
     if(path==='currentuser/orgs')return response({Rows:[{Organisation:{ID:81179},APIAccess:'D'}]});
     if(path==='orgs/81179/issuedinvoices/paymentmethods')return response({Rows:[
       {PaymentMethodId:622053,Name:'Tekući račun'},{PaymentMethodId:external.wrongMethod?1:622057,Name:'Drugo'}]});
-    if(path==='orgs/81179/document-numbering')return response({Rows:[
-      {DocumentNumberingId:77630,Code:'1428454-1',Document:'IR',Usage:'D'}]});
+    if(path==='orgs/81179/document-numbering'){
+      numberingInFlight=true;
+      await new Promise(setImmediate);
+      numberingInFlight=false;
+      if(overlappingDirectoryRead && external.rejectConcurrentNumbering){
+        return Response.json({error:'Numbering service unavailable'},{status:503});
+      }
+      return response({Rows:[{DocumentNumberingId:77630,Code:'1428454-1',Document:'IR',Usage:'D'}]});
+    }
     if(path==='orgs/81179/customers/9775669')return response({CustomerId:9775669,Name:'Fizičko lice',
       Address:external.missingCustomerAddress?'':'/',PostalCode:'21208',City:'Sremska Kamenica',Country:{ID:3}});
     if(path.startsWith('orgs/81179/items/')){
@@ -84,8 +94,9 @@ test('confirmation creates one draft with saved goods and COD delivery; repeat c
   assert.equal(h.countPosts(),1);
 });
 
-test('local approval selects IPS at handover; advance is rejected and the saved draft has no delivery row',async()=>{
+test('local approval selects IPS at handover and verifies numbering without a concurrent directory read',async()=>{
   const h=scenario();
+  h.external.rejectConcurrentNumbering=true;
   await h.add(orderId);
   assert.equal((await h.get(orderId)).payment,'Lična dostava — IPS pri preuzimanju');
   assert.equal((await h.call(orderId,'local-payment',{method:'bank_transfer'})).status,409);
