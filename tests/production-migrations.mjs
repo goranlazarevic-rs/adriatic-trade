@@ -9,7 +9,7 @@ def sql(path): db.executescript(pathlib.Path(path).read_text())
 def migrate():
  sql('cloudflare-d1-checkout-availability-v1.sql')
  sql('cloudflare-d1-admin-availability-v1.sql')
- db.execute("UPDATE checkout_intake SET mode='paused',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),reason='Owner-approved production release 4.14.3; checkout remains paused pending operational readiness' WHERE id=1 AND mode!='paused'")
+ sql('cloudflare-d1-minimax-sale-drafts-v1.sql')
 def rows(table): return db.execute('SELECT * FROM '+table+' ORDER BY 1').fetchall()
 sql('cloudflare-d1-schema-v1.sql')
 db.execute("INSERT INTO orders(id,submission_id,created_at,updated_at,customer_first_name,customer_last_name,customer_email,customer_phone,delivery_method,postal_code,city,items_json,goods_total,shipping,total) VALUES('synthetic','synthetic','2026-11-03','2026-11-03','Test','Test','test@example.invalid','060000000','Test','21000','Test','[]',0,0,0)")
@@ -25,13 +25,14 @@ db.execute("UPDATE checkout_intake SET mode='open' WHERE id=1")
 preserve={t:rows(t) for t in [*baseline,'checkout_stock','checkout_admissions','checkout_control_events']}
 revision=db.execute('SELECT revision FROM checkout_control').fetchone()[0]
 migrate()
-assert db.execute('SELECT mode FROM checkout_intake').fetchone()==('paused',)
-assert db.execute('SELECT revision FROM checkout_control').fetchone()[0]==revision+1
+assert db.execute('SELECT mode FROM checkout_intake').fetchone()==('open',)
+assert db.execute('SELECT revision FROM checkout_control').fetchone()[0]==revision
 assert {t:rows(t) for t in preserve}==preserve
-stable={t:rows(t) for t in [*preserve,'checkout_intake','checkout_control']}
+db.execute("INSERT INTO minimax_sale_drafts(order_id,status,created_at,updated_at) VALUES('synthetic','queued','2026-12-18','2026-12-18')")
+stable={t:rows(t) for t in [*preserve,'checkout_intake','checkout_control','minimax_sale_drafts']}
 migrate()
 assert {t:rows(t) for t in stable}==stable
-print('PASS production SQL: empty installation pauses without seeding quotas; existing orders, events, quotas and admissions preserved; open intake paused; repeated migration idempotent; revision invalidates stale admin view')
+print('PASS production SQL: empty installation pauses without seeding quotas; existing orders, events, quotas and admissions preserved; open intake and draft queue unchanged by repeated migration')
 `],{encoding:'utf8'});
 assert.equal(result.status,0,result.stderr||result.stdout);
 console.log(result.stdout.trim());

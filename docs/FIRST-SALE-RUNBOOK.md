@@ -30,6 +30,23 @@ Zvanični izvori:
 8. Upakovati robu i predati je sa otkupninom u visini ukupnog iznosa iz porudžbine, koji uključuje sačuvanu cenu dostave po težinskom razredu. Adriatic Trade plaća poštarinu i pokriva eventualne doplate za ambalažu, volumetrijski obračun ili pouzeće koje premaše cenu dostave u porudžbini. Pošiljka se može ručno predati Pošti ili drugom odabranom kuriru. U panel uneti stvaran broj ili link za praćenje. Tek po stvarnoj predaji kliknuti **Označi kao poslato i obavesti kupca**. Mejl o slanju ne dodaje ponovo fiskalni PDF. API zakazivanje kurira još nije aktivno.
 9. Za dostavu na adresu u Novom Sadu odobriti besplatnu lokalnu dostavu i, po dogovoru sa kupcem, izabrati **IPS pri preuzimanju** pre potvrde porudžbine. Kupac dobija termin i obaveštenje o plaćanju. QR kod se pokazuje pri predaji, a prolaz uplate se proverava na računu firme. Ako pre otpreme nema uplate, u Minimax-u se pri otpremi izdaje jedan račun **Promet – prodaja** sa načinom plaćanja **Prenos na račun**. Eventualna ranija uplata obrađuje se kao avans. Posle predaje i provere uplate označiti porudžbinu kao lično isporučenu. Pratiti prijem novca od kurira i reference izvoda. „Poslato“ nije dokaz naplate.
 
+## Automatski nacrt za potvrđenu porudžbinu
+
+Radni tok je raspoloživ kada produkcioni servis prikazuje `minimaxAutoDrafts: true`. Na novoj porudžbini **Potvrdi porudžbinu** upisuje zahtev za jedan Minimax nacrt i šalje uobičajenu potvrdu kupcu. Nacrt se pojavljuje u odeljku **Fiskalni račun**, uz prečicu **Otvori nacrt u Minimax-u**. Priprema koristi sačuvane cene i količine, a kod kurira dodaje sačuvanu dostavu.
+
+| Način naplate | Minimax |
+| --- | --- |
+| Otkupnina koju kurir prenosi na račun Adriatic Trade | Drugo · 622057 |
+| Lična predaja uz postojeći NBS IPS QR koji formira nalog za uplatu na račun | Tekući račun · 622053 |
+
+Za nove porudžbine lična dostava koristi **IPS pri preuzimanju**. Pre otpreme proverite da uplata nije ranije primljena. Kod neočekivane ranije uplate usaglasite fiskalni postupak s knjigovođom pre izdavanja.
+
+Pri otpremi otvorite nacrt na numeraciji **1428454-1 Adriatic Trade Webshop**, proverite datum prometa, stavke, iznos, način naplate i stanje **Već plaćeno**, pa ručno kliknite **Izdaj**. Originalni fiskalni PDF i dalje povezujete i dostavljate kako je opisano iznad. Pre potvrde tačan datum otpreme često još nije poznat i treba ga proveriti na nacrtu.
+
+Ako priprema stane pre prenosa, možete **Ponoviti pripremu nacrta** ili preći na ručni unos. Ako je ishod prenosa neizvestan, pronađite postojeći dokument po osnovu `WEBSHOP:<broj porudžbine>` i proverite ga u panelu po ID-u. Kod otkaza posle prenosa, proverite status već napravljenog nacrta u Minimax-u pre daljih radnji.
+
+Za postavljanje pristupa dodajte četiri Minimax vrednosti kao Cloudflare Secrets na produkcioni Worker `adriatic-trade-orders`: `MINIMAX_CLIENT_ID`, `MINIMAX_CLIENT_SECRET`, `MINIMAX_USERNAME`, `MINIMAX_PASSWORD`. Pristupni podaci ostaju u serveru. Proverite `webshopAdvanceDisabled` i `minimaxAutoDrafts` u produkcionom statusu. Svaki prenos proverava numeraciju, šifarnik plaćanja i artikle pre kreiranja. Probni Worker nema ulogu u ovom toku.
+
 ## Greške i refundacije
 
 - Greška mejla zadržava PFR vezu, PDF i isti zahtev. Koristiti proveru/ponavljanje slanja; ne ponavljati fiskalizaciju. Posle isteka bezbednog retry prozora potrebna je provera email servisa, bez zaobilaženja upozorenja.

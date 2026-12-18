@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+import { bank, harness } from './helpers/local-delivery-harness.mjs';
+
+const orderId='AT-20261218-456123';
+const prefix='https://moj.minimax.rs/RS/API/api/';
+const apiId=26001234;
+const itemCatalog={
+  13473518:{Code:'10086',ItemType:'B'},13473554:{Code:'10012',ItemType:'B'},
+  13473557:{Code:'10306',ItemType:'B'},13473586:{Code:'DOSTAVA',ItemType:'S'}
+};
+
+function scenario(){
+  const h=harness();
+  h.sql.exec(readFileSync('cloudflare-d1-minimax-sale-drafts-v1.sql','utf8'));
+  Object.assign(h.ctx.env,{FIRST_SALE_MODE:'manual-minimax',WEBSHOP_ADVANCE_DISABLED:'yes',MINIMAX_AUTO_DRAFTS:'yes',
+    MINIMAX_CLIENT_ID:'synthetic',MINIMAX_CLIENT_SECRET:'synthetic',
+    MINIMAX_USERNAME:'adriatic-webshop',MINIMAX_PASSWORD:'synthetic'});
+  h.ctx.URLSearchParams=URLSearchParams;
+  vm.runInContext('globalThis.flush=id=>flushMinimaxSaleDrafts(env,id);',h.ctx);
+  const external={requests:[],payload:null,loseReply:false,wrongMethod:false,wrongItem:false,beforeWrite:null};
+  const original=h.ctx.fetch;
+  const response=value=>Response.json(value);
+  h.ctx.fetch=async (url,options)=>{
+    if(!url.startsWith('https://moj.minimax.rs'))return original(url,options);
+    external.requests.push({url,method:options.method});
+    if(url==='https://moj.minimax.rs/RS/AUT/oauth20/token')return response({access_token:'test',token_type:'bearer'});
+    const path=url.slice(prefix.length).split('?')[0];
+    if(path==='currentuser/orgs')return response({Rows:[{Organisation:{ID:81179},APIAccess:'D'}]});
+    if(path==='orgs/81179/issuedinvoices/paymentmethods')return response({Rows:[
+      {PaymentMethodId:622053,Name:'Tekući račun'},{PaymentMethodId:external.wrongMethod?1:622057,Name:'Drugo'}]});
+    if(path==='orgs/81179/document-numbering')return response({Rows:[
+      {DocumentNumberingId:77630,Code:'1428454-1',Document:'IR',Usage:'D'}]});
+    if(path.startsWith('orgs/81179/items/')){
+      const id=Number(path.split('/').at(-1));
+      if(external.beforeWrite)await external.beforeWrite();
+      return response({...itemCatalog[id],ItemId:id,Usage:'D',VatRate:{ID:external.wrongItem?2:4},UnitOfMeasurement:'kom'});
+    }
+    if(path==='orgs/81179/issuedinvoices'&&options.method==='POST'){
+      external.payload=JSON.parse(options.body);
+      if(external.loseReply)throw Error('Network failure after Minimax accepted the draft');
+      return new Response(null,{status:201,headers:{Location:`${prefix}orgs/81179/issuedinvoices/${apiId}?id=${apiId}`}});
+    }
+    if(path===`orgs/81179/issuedinvoices/${apiId}`)return response({...external.payload,IssuedInvoiceId:apiId,InvoiceNumber:0});
+    throw Error('Unexpected API route');
+  };
+  const job=()=>h.sql.prepare('SELECT * FROM minimax_sale_drafts WHERE order_id=?').get(orderId);
+  const countPosts=()=>external.requests.filter(x=>x.url===prefix+'orgs/81179/issuedinvoices'&&x.method==='POST').length;
+  const confirm=()=>h.call(orderId,'confirm',{},'POST');
+  return {...h,external,job,countPosts,confirm,flush:()=>h.ctx.flush(orderId)};
+}
+
+test('confirmation creates one draft with saved goods and COD delivery; repeat clicks never issue or send a fiscal PDF',async()=>{
+  const h=scenario();
+  await h.add(orderId,{local:false});
+  h.sql.prepare('UPDATE orders SET shipping=524,total=1122 WHERE id=?').run(orderId);
+  assert.equal((await h.confirm()).status,200);
+  assert.equal(h.job().status,'queued');
+  await Promise.all([h.flush(),h.flush(),h.flush()]);
+  const o=await h.get(orderId),p=h.external.payload;
+  assert.equal(h.countPosts(),1);
+  assert.equal(h.job().status,'verified');
+  assert.equal(o.minimaxSaleDraft.link.includes(String(apiId)),true);
+  assert.equal(p.Status,'O');
+  assert.equal(p.DocumentNumbering.ID,77630);
+  assert.equal(p.Customer.ID,9775669);
+  assert.equal(p.DocumentReference,'WEBSHOP:'+orderId);
+  assert.deepEqual(p.IssuedInvoiceRows.map(r=>[r.ItemCode,r.Quantity,r.PriceWithVAT,r.Warehouse?.ID??null]),[['10306',2,299,40999],['DOSTAVA',1,524,null]]);
+  assert.deepEqual(p.IssuedInvoicePaymentMethods,[{PaymentMethod:{ID:622057},Amount:1122,AmountInDomesticCurrency:1122,AlreadyPaid:'N'}]);
+  assert.equal(o.fiscalControl.sale,null);
+  assert.equal(h.state.emails.length,1);
+  assert.equal(h.state.emails[0].attachments.length,2);
+  assert.equal((await h.confirm()).status,200);
+  await h.flush();
+  assert.equal(h.countPosts(),1);
+});
+
+test('local approval selects IPS at handover; advance is rejected and the saved draft has no delivery row',async()=>{
+  const h=scenario();
+  await h.add(orderId);
+  assert.equal((await h.get(orderId)).payment,'Lična dostava — IPS pri preuzimanju');
+  assert.equal((await h.call(orderId,'local-payment',{method:'bank_transfer'})).status,409);
+  assert.equal((await h.call(orderId,'local-payment',{method:'ips'})).status,409);
+  assert.equal((await h.confirm()).status,200);
+  await h.flush();
+  assert.equal(h.job().status,'verified');
+  assert.equal(h.external.payload.IssuedInvoiceRows.length,1);
+  assert.equal(h.external.payload.IssuedInvoicePaymentMethods[0].PaymentMethod.ID,622053);
+  assert.equal(h.external.payload.IssuedInvoicePaymentMethods[0].Amount,598);
+  assert.equal(h.state.qrRequests.length,0);
+  assert.equal(h.state.emails[0].attachments.length,2);
+});
+
+test('a sale awaiting prepayment must be switched before confirmation; an existing confirmed advance stays in its historical flow',async()=>{
+  const h=scenario();
+  await h.add(orderId,{payment:bank});
+  assert.equal((await h.confirm()).status,409);
+  assert.equal(h.job(),undefined);
+  assert.equal(h.state.emails.length,0);
+  assert.equal((await h.call(orderId,'local-payment',{method:'ips_at_handover'})).status,200);
+  assert.equal((await h.confirm()).status,200);
+  assert.equal(h.job().status,'queued');
+
+  const historical=scenario();
+  await historical.add(orderId,{payment:bank,status:'confirmed'});
+  assert.equal((await historical.confirm()).status,200);
+  assert.equal(historical.job(),undefined);
+  assert.equal((await historical.get(orderId)).payment,bank);
+});
+
+test('lost Minimax reply locks creation; reconciliation verifies the original by ID and does not send another POST',async()=>{
+  const h=scenario();
+  await h.add(orderId,{local:false});
+  await h.confirm();
+  h.external.loseReply=true;
+  await h.flush();
+  assert.equal(h.job().status,'attention');
+  assert.equal(h.job().external_id,null);
+  await h.confirm();
+  await h.flush();
+  assert.equal(h.countPosts(),1);
+  assert.equal((await h.call(orderId,'minimax-sale-draft',{action:'retry'})).status,409);
+  assert.equal((await h.call(orderId,'minimax-sale-draft',{action:'verify',invoiceId:apiId})).status,200);
+  assert.equal(h.job().status,'verified');
+  assert.equal(h.job().external_id,apiId);
+  assert.equal(h.countPosts(),1);
+});
+
+for(const [setting,error] of [['wrongMethod','MINIMAX_PAYMENT_MAPPING'],['wrongItem','MINIMAX_ITEM_MAPPING']]){
+  test(`failed read-only validation ${setting} does not write a draft; explicit retry can continue`,async()=>{
+    const h=scenario();
+    await h.add(orderId,{local:false});
+    await h.confirm();
+    h.external[setting]=true;
+    await h.flush();
+    assert.equal(h.job().status,'blocked');
+    assert.equal(h.job().last_error,error);
+    assert.equal(h.countPosts(),0);
+    h.external[setting]=false;
+    assert.equal((await h.call(orderId,'minimax-sale-draft',{action:'retry'})).status,200);
+    await h.flush();
+    assert.equal(h.job().status,'verified');
+    assert.equal(h.countPosts(),1);
+  });
+}
+
+test('cancellation during preflight and manual fallback both prevent a draft already queued for transfer',async()=>{
+  const h=scenario();
+  await h.add(orderId,{local:false});
+  await h.confirm();
+  h.external.beforeWrite=async()=>{
+    h.external.beforeWrite=null;
+    assert.equal((await h.call(orderId,'cancel',{reasonCode:'customer_request'})).status,200);
+  };
+  await h.flush();
+  await h.flush();
+  assert.equal(h.job().status,'skipped');
+  assert.equal(h.countPosts(),0);
+
+  const manual=scenario();
+  await manual.add(orderId,{local:false});
+  await manual.confirm();
+  assert.equal((await manual.call(orderId,'minimax-sale-draft',{action:'manual'})).status,200);
+  await manual.flush();
+  assert.equal(manual.job().status,'skipped');
+  assert.equal(manual.countPosts(),0);
+});
+
+test('confirmation and email still work without Minimax credentials or when production draft creation is disabled',async()=>{
+  for(const overrides of [{MINIMAX_PASSWORD:''},{MINIMAX_ENV:'staging'},{MINIMAX_AUTO_DRAFTS:'no'}]){
+    const h=scenario();
+    Object.assign(h.ctx.env,overrides);
+    await h.add(orderId,{local:false});
+    assert.equal((await h.confirm()).status,200);
+    assert.equal((await h.get(orderId)).status,'confirmed');
+    assert.equal(h.state.emails.length,1);
+    assert.equal(h.job(),undefined);
+    assert.equal(h.external.requests.length,0);
+  }
+});
