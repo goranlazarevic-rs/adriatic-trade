@@ -274,7 +274,7 @@
       ${draft.connected?`<div class="admin-action-row">${pending||draft.deletionCheckFailed?button('refresh','Osveži status'):''}
         ${available&&draft.status==='blocked'?button('retry','Ponovi pripremu nacrta'):''}
         ${available&&safeManual?button('manual','Pređi na ručni unos'):''}
-        ${recoverable&&(!draft.link?'<label>ID postojećeg nacrta <input inputmode="numeric" pattern="[0-9]+" data-sale-draft-id></label>':'')}
+        ${recoverable&&!draft.link?'<label>ID postojećeg nacrta <input inputmode="numeric" pattern="[0-9]+" data-sale-draft-id></label>':''}
         ${recoverable?button('verify','Proveri postojeći nacrt'):''}</div>`:''}
     </div>`;
   }
