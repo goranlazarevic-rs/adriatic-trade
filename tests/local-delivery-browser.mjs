@@ -22,7 +22,7 @@ const options={headless:true};
 if(process.env.CHROMIUM_EXECUTABLE){options.executablePath=process.env.CHROMIUM_EXECUTABLE;options.args=['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--in-process-gpu'];}
 const results=[];
 try{
- for(const [mode,width,height]of[['ips-offline-desktop',1440,1000],['bank-transfer-mobile',390,844]]){
+ for(const [mode,width,height]of[['ips-offline-desktop',1440,1000],['bank-transfer-mobile',390,844],['ips-at-handover-mobile',390,844]]){
   const h=harness(),id=await h.add('AT-20261010-654321',{local:false});h.state.qr='error';
   const browser=await chromium.launch(options);
   try{
@@ -43,6 +43,11 @@ try{
    await page.locator('[data-local-payment="bank_transfer"]').waitFor();
    assert.equal((await h.get(id)).shipping,0);assert.equal((await h.get(id)).total,598);
    assert.equal(await page.locator('[data-local-payment="cash"]').count(),0);
+   const atHandover=mode.startsWith('ips-at-handover');
+   if(atHandover){
+    await page.getByRole('button',{name:'IPS pri preuzimanju',exact:true}).click();
+    await page.getByText(/Ako do otpreme nema uplate/).waitFor();
+   }
    if(mode.startsWith('bank')){
     await page.locator('[data-local-payment="bank_transfer"]').click();
     await page.locator('[data-local-payment="bank_transfer"][disabled]').waitFor();
@@ -57,7 +62,16 @@ try{
     assert.equal(h.state.emailKeys[1],firstKey);assert.equal((await h.get(id)).notifications.length,0);
    }
    assert.equal((await h.get(id)).status,'confirmed');assert.equal((await h.get(id)).operations.paymentStatus,'unpaid');
-   const confirmation=h.state.emails[0];assert.equal(confirmation.attachments.length,2);assert.match(confirmation.html,/265201031001135831/);assert.match(confirmation.html,/Poziv na broj/);assert.doesNotMatch(confirmation.html,/U prilogu je PNG/);
+   const confirmation=h.state.emails[0];assert.equal(confirmation.attachments.length,2);
+   if(atHandover){
+    assert.match(confirmation.html,/IPS QR kodom pri preuzimanju/);
+    assert.doesNotMatch(confirmation.html,/265201031001135831|Poziv na broj/);
+    assert.equal(await page.locator('[data-local-payment]').count(),0);
+   }else{
+    assert.match(confirmation.html,/265201031001135831/);
+    assert.match(confirmation.html,/Poziv na broj/);
+   }
+   assert.doesNotMatch(confirmation.html,/U prilogu je PNG/);
    const scheduled=page.locator('[data-local-schedule-form]');
    await scheduled.locator('[name="date"]').fill('2099-01-01');await scheduled.locator('[name="timeWindow"]').fill('17:00–19:00');await scheduled.locator('[name="location"]').fill('Test lokacija — Novi Sad');await scheduled.locator('button[type="submit"]').click();
    const delivered=page.locator('[data-local-delivered-form]');await delivered.waitFor();
@@ -85,4 +99,4 @@ try{
   }finally{await browser.close();}
  }
 }finally{await new Promise(resolve=>server.close(resolve));}
-assert.equal(results.length,2);
+assert.equal(results.length,3);

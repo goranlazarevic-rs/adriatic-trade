@@ -94,6 +94,13 @@ const IPS_GENERATOR_URL = "https://nbs.rs/QRcode/api/qr/v1/gen/500?lang=sr_RS_La
 const LOCAL_PAYMENT_IPS = "Lična dostava — uplata na račun (NBS IPS QR)";
 const LEGACY_LOCAL_PAYMENT_IPS = "Lična dostava — IPS na račun";
 const LOCAL_PAYMENT_BANK = "Lična dostava — uplata na račun";
+const LOCAL_PAYMENT_IPS_AT_HANDOVER = "Lična dostava — IPS pri preuzimanju";
+const LOCAL_PAYMENT_METHODS = {
+  ips: LOCAL_PAYMENT_IPS,
+  bank_transfer: LOCAL_PAYMENT_BANK,
+  ips_at_handover: LOCAL_PAYMENT_IPS_AT_HANDOVER
+};
+const IPS_AT_HANDOVER_NOTICE = "<p>Plaćate IPS QR kodom pri preuzimanju. Prilikom isporuke pokazaćemo vam kod za skeniranje i uplatu.</p>";
 const FISCAL_TAXPAYER_ID = "115051176";
 const FISCAL_REVIEW_VERSION = "manual-portal-v1";
 const IPS_TIMEOUT_MS = 5000;
@@ -139,7 +146,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.14.2",
+        version: "4.14.3",
         firstSaleFiscal: firstSaleEnabled(env),
         fiscalReview: FISCAL_REVIEW_VERSION,
         paymentQr: "retail-221-v1",
@@ -504,11 +511,14 @@ async function handleAdmin(request, env, url, origin) {
       return json({ ok: false, error: "Način plaćanja može se menjati samo za otvorenu, nenaplaćenu ličnu dostavu." }, 409, origin);
     }
     let body; try { body = await request.json(); } catch { return json({ ok: false, error: "Neispravan zahtev." }, 400, origin); }
-    if (!["ips", "bank_transfer"].includes(body?.method)) {
+    if (typeof body?.method !== "string" || !Object.hasOwn(LOCAL_PAYMENT_METHODS, body.method)) {
       return json({ ok: false, error: "Lična dostava se plaća isključivo na račun, IPS QR kodom ili bankarskim transferom." }, 400, origin);
     }
-    const payment = body.method === "ips" ? LOCAL_PAYMENT_IPS : LOCAL_PAYMENT_BANK;
+    const payment = LOCAL_PAYMENT_METHODS[body.method];
     if (payment === order.payment) return notificationResponse(env, order.id, origin, true);
+    if (order.status !== "new" && (payment === LOCAL_PAYMENT_IPS_AT_HANDOVER || isIpsAtHandover(order))) {
+      return json({ ok: false, error: "IPS pri preuzimanju bira se pre potvrde porudžbine." }, 409, origin);
+    }
     const payload = order.status === "confirmed" ? {
       from: FROM_EMAIL, to: [order.customer.email], reply_to: WEBSHOP_EMAIL,
       subject: `Uputstvo za uplatu na račun — ${order.id}`,
@@ -753,8 +763,9 @@ async function handleAdmin(request, env, url, origin) {
     if (isApprovedLocalDelivery(order) && !isBankLocalPayment(order)) {
       return json({ ok: false, error: "Prvo izaberite IPS ili uplatu na račun. Gotovina nije dostupna za ličnu dostavu." }, 409, origin);
     }
+    const sendPaymentInstructions = isBankLocalPayment(order) && !isIpsAtHandover(order);
     let qrAttached = false;
-    if (isIpsLocalPayment(order)) {
+    if (sendPaymentInstructions && isIpsLocalPayment(order)) {
       const qr = await generateIpsQr(order);
       if (qr.ok) {
         attachments.push({ filename: `IPS-${order.id}.png`, content: arrayBufferToBase64(qr.buffer) });
@@ -776,13 +787,13 @@ async function handleAdmin(request, env, url, origin) {
     };
 
     const now = new Date().toISOString();
-    const confirmationNote = "Administrator (zajednički ključ) · Porudžbina je potvrđena i email je sačuvan za slanje." + (isBankLocalPayment(order) ? (qrAttached ? " IPS QR i instrukcije za uplatu su pripremljeni." : " Pripremljene su instrukcije za bankarski transfer bez QR priloga.") : "");
+    const confirmationNote = "Administrator (zajednički ključ) · Porudžbina je potvrđena i email je sačuvan za slanje." + (sendPaymentInstructions ? (qrAttached ? " IPS QR i instrukcije za uplatu su pripremljeni." : " Pripremljene su instrukcije za bankarski transfer bez QR priloga.") : "");
     const results = await commitNotification(env, order.id, [
       env.DB.prepare("UPDATE orders SET status = 'confirmed', confirmed_at = ?, updated_at = ? WHERE id = ? AND status='new' AND payment=? AND total=?")
         .bind(now, now, order.id, order.payment, order.total),
       env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, 'confirmed', ?, ? WHERE changes()=1")
         .bind(order.id, confirmationNote, now),
-      ...(isBankLocalPayment(order) ? [env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?,'payment_instructions',?,? WHERE changes()=1")
+      ...(sendPaymentInstructions ? [env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?,'payment_instructions',?,? WHERE changes()=1")
         .bind(order.id,JSON.stringify(ipsFields(order)),now)] : [])
     ], payload);
     if (!results[0].meta.changes) return json({ ok: false, error: "Porudžbina je u međuvremenu promenjena. Osvežite prikaz." }, 409, origin);
@@ -1393,11 +1404,11 @@ async function safeDbUpdate(db, sql, params) {
 
 function statusConfirmedEmailHtml(order, qrAttached = false) {
   const rows = customerOrderRows(order);
+  const qrNotice = qrAttached ? `<p>U prilogu je PNG slika NBS IPS QR koda. Skenirajte je ili je uvezite iz galerije u aplikaciji svoje banke. Pre potvrde proverite primaoca, račun, iznos i poziv na broj prema instrukcijama ispod.</p><p>Ovo su instrukcije za uplatu na račun. NBS IPS QR nije fiskalni račun niti potvrda izvršene uplate. Fiskalni dokument dostavljamo zasebno.</p>` : isIpsLocalPayment(order) ? `<p>IPS QR trenutno nije dostupan. Uplatu izvršite običnim bankarskim transferom prema sledećim instrukcijama.</p>` : "";
   const paymentNotice = isBankLocalPayment(order)
     ? `<div style="margin-top:18px;padding:16px 18px;background:#eef5f8;border:1px solid #d9e7ec;border-radius:12px;color:#40545f;font-size:14px;line-height:1.6;">
         <strong>Uplata na račun za besplatnu ličnu dostavu</strong>
-        ${qrAttached ? `<p>U prilogu je PNG slika NBS IPS QR koda. Skenirajte je ili je uvezite iz galerije u aplikaciji svoje banke. Pre potvrde proverite primaoca, račun, iznos i poziv na broj prema instrukcijama ispod.</p><p>Ovo su instrukcije za uplatu na račun. NBS IPS QR nije fiskalni račun niti potvrda izvršene uplate. Fiskalni dokument dostavljamo zasebno.</p>` : isIpsLocalPayment(order) ? `<p>IPS QR trenutno nije dostupan. Uplatu izvršite običnim bankarskim transferom prema sledećim instrukcijama.</p>` : ""}
-        ${bankTransferEmailHtml(order)}
+        ${isIpsAtHandover(order) ? IPS_AT_HANDOVER_NOTICE : qrNotice + bankTransferEmailHtml(order)}
       </div>`
     : `<div style="margin-top:18px;padding:16px 18px;background:#f7f5f0;border-radius:12px;color:#4f5c65;font-size:14px;line-height:1.6;">Obavestićemo vas čim pošiljku preuzme kurirska služba. Plaćanje ostaje <strong>pouzećem</strong>.</div>`;
   return emailShell(`
@@ -1464,7 +1475,7 @@ function localScheduleEmailHtml(order, schedule) {
       <strong style="color:#10283d;">Mesto:</strong> ${escapeHtml(schedule.location)}<br>
       <strong style="color:#10283d;">Plaćanje:</strong> ${escapeHtml(order.payment)}
     </div>
-    ${isBankLocalPayment(order) ? bankTransferEmailHtml(order) : ""}
+    ${isIpsAtHandover(order) ? IPS_AT_HANDOVER_NOTICE : isBankLocalPayment(order) ? bankTransferEmailHtml(order) : ""}
     <p style="margin:20px 0 0;color:#69747c;font-size:13px;line-height:1.6;">Ako je potrebna promena, odgovorite na ovaj email ili pozovite broj naveden u kontaktima prodavca.</p>
   `);
 }
@@ -1592,7 +1603,13 @@ function isApprovedLocalDelivery(order) {
 function isBankLocalPayment(order) {
   return isIpsLocalPayment(order) || order.payment === LOCAL_PAYMENT_BANK;
 }
-function isIpsLocalPayment(order) { return [LOCAL_PAYMENT_IPS,LEGACY_LOCAL_PAYMENT_IPS].includes(order.payment); }
+function isIpsLocalPayment(order) {
+  return [LOCAL_PAYMENT_IPS, LEGACY_LOCAL_PAYMENT_IPS, LOCAL_PAYMENT_IPS_AT_HANDOVER].includes(order.payment);
+}
+
+function isIpsAtHandover(order) {
+  return order.payment === LOCAL_PAYMENT_IPS_AT_HANDOVER;
+}
 
 function bankTransferDetails(order) {
   const fields = ipsFields(order);
