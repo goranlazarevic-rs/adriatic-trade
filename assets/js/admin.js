@@ -239,6 +239,7 @@
 
     if(o.minimax?.enabled)loadMinimaxPreview(o);
     bindMinimaxSalePanel(o);
+    bindMinimaxRefundDraft(o);
     if(o.fiscalControl?.required){
       if(o.fiscalControl.sale)for(const button of detail.querySelectorAll('[data-local-payment]'))button.disabled=true;
       for(const input of detail.querySelectorAll('[data-ship-form] [name="receipt"],[data-local-delivered-form] [name="receipt"]'))input.closest('.field').remove();
@@ -327,6 +328,51 @@
     delay(o.minimaxSaleDraft,4);
   }
 
+  function minimaxRefundDraftPanel(order){
+    const draft=order.minimaxRefundDraft;
+    if(!draft)return '';
+    const sale=order.fiscalControl.sale;
+    const time=new Intl.DateTimeFormat('sr-Latn-RS',{
+      dateStyle:'short',timeStyle:'medium',timeZone:'Europe/Belgrade'
+    }).format(new Date(sale.issuedAt));
+    const form=draft.status==='available'?`<form class="admin-ship-form" data-minimax-refund-draft>
+      <label class="field wide">Referenca dokaza o povratu i nenaplaćenoj otkupnini
+        <input name="reason" type="text" minlength="5" maxlength="500" required placeholder="Broj potvrde ili obračuna Pošte / kurira">
+      </label>
+      <label class="checkbox wide"><input name="confirmed" type="checkbox" required><span>Proverio/la sam da je cela pošiljka vraćena, otkupnina nije naplaćena i za ovaj račun nema postojećeg nacrta ili izdate refundacije.</span></label>
+      <div class="wide"><button class="btn btn-primary" type="submit">Pripremi refundaciju u Minimax-u</button></div>
+    </form>`:'';
+    const messages={
+      manual:'Za ovu porudžbinu nedostaje potvrđena veza sa originalnim Minimax računom. Refundaciju pripremite ručno na izvornom računu.',
+      sending:'Priprema je pokrenuta. Osvežite prikaz da vidite ishod.',
+      ready:'Nacrt je pripremljen. U Minimax-u pre izdavanja uporedite referentni PFR i vreme, PIB, stavke i način plaćanja.',
+      attention:'Ishod pripreme zahteva proveru u Minimax-u. Pronađite i proverite postojeći nacrt pre daljeg rada.'
+    };
+    return `<div class="notice" data-minimax-refund-panel aria-live="polite">
+      <h4>Minimax nacrt pune refundacije</h4>
+      <p>Originalni PFR: <strong>${esc(sale.pfrNumber)}</strong> · ${esc(time)} · ${esc(money(order.total))}</p>
+      ${messages[draft.status]?`<p>${messages[draft.status]}</p>`:''}
+      ${draft.link?`<p><a class="admin-link" href="${esc(draft.link)}" target="_blank" rel="noopener noreferrer">Otvori nacrt refundacije u Minimax-u</a></p>`:''}
+      ${form}</div>`;
+  }
+
+  function bindMinimaxRefundDraft(order){
+    detail.querySelector('[data-minimax-refund-draft]')?.addEventListener('submit',async event=>{
+      event.preventDefault();
+      const form=event.currentTarget;
+      const body={reason:form.elements.reason.value.trim(),confirmed:form.elements.confirmed.checked,revision:order.operationsRevision};
+      if(body.reason.length<5){notify('Unesite referencu dokaza od najmanje pet znakova.');return;}
+      setBusy(form,true);
+      try{
+        const result=await api('/admin/orders/'+encodeURIComponent(order.id)+'/minimax-refund-draft',{
+          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+        });
+        if(form.isConnected && selectedId===order.id)renderDetail(result.order);
+      }catch(error){if(form.isConnected)notify(error.message);}
+      finally{if(form.isConnected)setBusy(form,false);}
+    });
+  }
+
   function fiscalPanel(o){
     const f=o.fiscalControl;if(!f?.required)return '';
     const preciseMoney=v=>new Intl.NumberFormat('sr-RS',{minimumFractionDigits:2,maximumFractionDigits:2}).format(v)+' RSD';
@@ -348,7 +394,7 @@
       <div class="field wide"><label>Beleška o dokumentu *</label><textarea name="reason" minlength="5" maxlength="500" rows="2" required></textarea></div>
       <label class="checkbox wide"><input name="confirmed" type="checkbox" value="yes" required><span>Proverio/la sam originalni fiskalni dokument, PFR broj, iznos, artikle, vrstu dokumenta, način plaćanja i email konkretnog kupca. Ako je izabran Minimax, proverio/la sam da je račun već poslat toj osobi.</span></label>
       <div class="wide"><button class="btn btn-primary" type="submit">Sačuvaj i pošalji fiskalni PDF</button></div></form>`:'';
-    return `<section class="admin-box" data-fiscal-panel><h3>Fiskalni račun</h3><p>Ovde povezujete već izdat račun iz Minimax-a. Panel ne izdaje račun niti automatski proverava njegovu autentičnost. NBS IPS QR služi za uplatu i čuva se odvojeno od fiskalnog dokumenta.</p>${o.minimaxSaleDraft?`<div data-sale-draft-panel>${minimaxSalePanel(o,o.minimaxSaleDraft)}</div>`:''}${summary(f.sale,'Prodaja','sale')}${summary(f.refund,'Puna refundacija','refund')}
+    return `<section class="admin-box" data-fiscal-panel><h3>Fiskalni račun</h3><p>Ovde povezujete već izdat račun iz Minimax-a. Panel ne izdaje račun niti automatski proverava njegovu autentičnost. NBS IPS QR služi za uplatu i čuva se odvojeno od fiskalnog dokumenta.</p>${o.minimaxSaleDraft?`<div data-sale-draft-panel>${minimaxSalePanel(o,o.minimaxSaleDraft)}</div>`:''}${summary(f.sale,'Prodaja','sale')}${summary(f.refund,'Puna refundacija','refund')}${minimaxRefundDraftPanel(o)}
       ${f.preparationError?`<p class="notice">${esc(f.preparationError)}</p>`:`<div class="admin-stock-table-wrap" role="region" aria-label="Priprema stavki za Minimax" tabindex="0"><table class="admin-stock-table" data-fiscal-invoice-rows><caption>Priprema za unos u Minimax · sačuvane cene sa PDV-om</caption><thead><tr><th scope="col">Šifra</th><th scope="col">Artikal</th><th scope="col" class="stock-number">Kol.</th><th scope="col" class="stock-number">Cena sa PDV</th><th scope="col" class="stock-number">Iznos</th></tr></thead><tbody>${f.invoiceRows.map(r=>`<tr><th scope="row">${esc(r.sku)}</th><td>${esc(r.name)}</td><td class="stock-number">${esc(r.qty)}</td><td class="stock-number">${esc(preciseMoney(r.price))}</td><td class="stock-number">${esc(preciseMoney(r.value))}</td></tr>`).join('')}</tbody></table></div><p>Ovo je priprema stavki, a ne izdat račun. Poreska podešavanja i način plaćanja proverite u Minimax-u.</p>`}
       <p><strong>${f.ready?'Račun je evidentiran i slanje je potvrđeno za nastavak isporuke.':f.refund?'Evidentirana je refundacija; slanje robe je zaustavljeno.':'Pre predaje robe povežite račun i proverite slanje kupcu.'}</strong></p>
       ${f.sale?form?`<details><summary>Evidentiraj punu refundaciju iz Minimax-a</summary><p>Prvo uradite punu refundaciju u Minimax-u. Ovim se beleži dokument i veza sa originalom; naplata i povrat robe vode se posebno.</p>${form}</details>`:'':form}</section>`;
@@ -376,7 +422,7 @@
 
   function row(label,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`}
   function rowLink(label,href,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong><a class="admin-link" href="${esc(href)}">${esc(value)}</a></strong></div>`}
-  function eventTitle(v){return ({created:'Kreirana',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
+  function eventTitle(v){return ({created:'Kreirana',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',minimax_refund_requested:'Zatražena priprema nacrta refundacije',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
 
   function lastDecisionNote(o,type){
     const ev=[...(o.events||[])].reverse().find(e=>e.event_type===type);

@@ -147,8 +147,9 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.6",
+        version: "4.15.7",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
+        minimaxRefundDrafts: minimaxRefundEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
         fiscalReview: FISCAL_REVIEW_VERSION,
@@ -464,7 +465,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     return json({ ok: true, orders: (result.results || []).map(rowToOrder) }, 200, origin);
   }
 
-  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|email-retry|minimax-draft|minimax-sale-draft|fiscal|fiscal-review))?$/);
+  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|email-retry|minimax-draft|minimax-sale-draft|minimax-refund-draft|fiscal|fiscal-review))?$/);
   if (!match) return json({ ok: false, error: "Not found" }, 404, origin);
 
   const orderId = decodeURIComponent(match[1]);
@@ -473,6 +474,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
   if (!order) return json({ ok: false, error: "Porudžbina nije pronađena." }, 404, origin);
   if (action === 'minimax-draft') return mmHandleDraft(request, env, order, origin);
   if (action === 'minimax-sale-draft') return handleMinimaxSaleDraft(request,env,order,origin,ctx);
+  if (action === 'minimax-refund-draft') return handleMinimaxRefundDraft(request,env,order,origin);
   if (request.method === 'POST' && await mmStagingEnabled(env)) {
     await mmEnsureSchema(env.DB);
     const active = await env.DB.prepare("SELECT status FROM minimax_drafts WHERE order_id=? AND status IN ('sending','attention','created')").bind(order.id).first();
@@ -1363,6 +1365,8 @@ async function getOrderById(db, id, env=null) {
   if (webshopAdvanceDisabled(env)) order.advancePaymentsDisabled=true;
   if (env?.MINIMAX_AUTO_DRAFTS==='yes' && firstSaleEnabled(env) && order.status!=='new') {
     order.minimaxSaleDraft=await minimaxSaleDraftView(env,order);
+    const refundDraft=await minimaxRefundDraftView(env,order);
+    if(refundDraft)order.minimaxRefundDraft=refundDraft;
   }
   return order;
 }
@@ -2853,6 +2857,155 @@ function minimaxSaleError(error) {
   return /^[A-Z_]{3,70}$/.test(error.message)?error.message:'CHECK_REQUIRED';
 }
 
+function minimaxRefundEnabled(env) {
+  return env?.MINIMAX_REFUND_DRAFTS==='yes' && minimaxSaleEnabled(env);
+}
+
+function returnedUnpaidCod(order) {
+  return order.status==='shipped' && !isApprovedLocalDelivery(order) && order.payment==='Pouzećem' &&
+    order.operations.fulfillment==='returned' && order.operations.paymentStatus==='unpaid' && !order.operations.remittanceDate &&
+    Boolean(order.trackingNumber);
+}
+
+async function minimaxRefundDraftView(env,order) {
+  if(!minimaxRefundEnabled(env)||!returnedUnpaidCod(order)||!order.fiscalControl?.ready)return null;
+  const record=await env.DB.prepare('SELECT status,external_id,updated_at FROM minimax_refund_drafts WHERE order_id=?').bind(order.id).first();
+  if(!record)return {status:order.minimaxSaleDraft?.status==='verified'&&order.minimaxSaleDraft.link?'available':'manual'};
+  const overdue=record.status==='sending' && Date.now()-Date.parse(record.updated_at)>120000;
+  return {
+    status:overdue?'attention':record.status,
+    link:record.external_id?minimaxInvoiceLink(record.external_id):null
+  };
+}
+
+function minimaxInvoiceLink(id) {
+  return `https://moj.minimax.rs/RS/VA/WebUI/IzdanRacun/IzdanRacunView.aspx?iracid=${id}&pgat=pgatv`;
+}
+
+function minimaxRefundRows(invoice, direction) {
+  mmDemand(Array.isArray(invoice.IssuedInvoiceRows) && invoice.IssuedInvoiceRows.length>0,'MINIMAX_REFUND_ROWS');
+  return invoice.IssuedInvoiceRows.map(row=>{
+    const quantity=row.Quantity*direction;
+    mmDemand(Number.isSafeInteger(quantity)&&quantity>0&&Math.sign(row.Value)===direction,'MINIMAX_REFUND_ROWS');
+    return {
+      item:row.Item?.ID, code:row.ItemCode, quantity, price:mmCents(row.PriceWithVAT), amount:mmCents(Math.abs(row.Value)),
+      tax:row.VatRate?.ID, taxPercent:row.VATPercent, taxType:row.VatAccountingType,
+      unit:row.UnitOfMeasurement, warehouse:row.Warehouse?.ID??null, discount:row.Discount??0, discountPercent:row.DiscountPercent??0
+    };
+  }).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+function minimaxRefundPayment(invoice,order) {
+  const methods=invoice.IssuedInvoicePaymentMethods, payment=methods?.[0];
+  const method=minimaxSalePayment(order);
+  mmDemand(Array.isArray(methods)&&methods.length===1&&payment.PaymentMethod?.ID===method?.id&&payment.AlreadyPaid==='N'&&
+    mmCents(Math.abs(payment.Amount))===mmCents(order.total)&&
+    mmCents(Math.abs(payment.AmountInDomesticCurrency))===mmCents(order.total),'MINIMAX_REFUND_PAYMENT');
+}
+
+function verifyMinimaxRefundSource(invoice,order,id) {
+  const sale=order.fiscalControl.sale;
+  mmDemand(invoice?.IssuedInvoiceId===id && invoice.Status==='I' && Number(invoice.InvoiceNumber)>0 &&
+    typeof invoice.RowVersion==='string' && invoice.RowVersion.length>0 &&
+    invoice.DocumentReference===`WEBSHOP:${order.id}` && invoice.DocumentNumbering?.ID===77630 &&
+    invoice.Customer?.ID===9775669 && invoice.Currency?.ID===2 &&
+    Number(invoice.PaidValue??0)===0 &&
+    invoice.DateIssued?.slice(0,10)===belgradeDateKey(new Date(sale.issuedAt)) &&
+    mmCents(sale.amount)===mmCents(order.total),'MINIMAX_REFUND_SOURCE');
+  const rowKey=row=>JSON.stringify([row.code,row.quantity,row.price,row.amount]);
+  const actual=minimaxRefundRows(invoice,1).map(rowKey).sort();
+  const expected=order.fiscalControl.invoiceRows.map(row=>rowKey({
+    code:row.sku,quantity:row.qty,price:mmCents(row.price),amount:mmCents(row.value)
+  })).sort();
+  mmDemand(JSON.stringify(actual)===JSON.stringify(expected),'MINIMAX_REFUND_SOURCE_ROWS');
+  minimaxRefundPayment(invoice,order);
+}
+
+function verifyMinimaxRefundDraft(draft,source,order,id) {
+  mmDemand(draft?.IssuedInvoiceId===id && draft.Status==='O' && !(draft.InvoiceNumber>0) &&
+    typeof draft.RowVersion==='string' && draft.RowVersion.length>0 &&
+    draft.DocumentNumbering?.ID===source.DocumentNumbering.ID&&draft.Customer?.ID===source.Customer.ID&&
+    draft.Currency?.ID===source.Currency.ID,'MINIMAX_REFUND_DRAFT');
+  mmDemand(JSON.stringify(minimaxRefundRows(draft,-1))===JSON.stringify(minimaxRefundRows(source,1)),'MINIMAX_REFUND_ROWS');
+  minimaxRefundPayment(draft,order);
+}
+
+async function handleMinimaxRefundDraft(request,env,order,origin) {
+  const reply=(status,error=null)=>json(error?{ok:false,error}:{ok:true,order},status,origin);
+  if(!minimaxRefundEnabled(env))return reply(404,'Priprema refundacije u Minimax-u nije uključena.');
+  if(request.method!=='POST')return reply(405,'Nacrt se priprema samo po potvrdi operatera.');
+  let body;
+  try{body=await mmReadBody(request);}catch{return reply(400,'Neispravan zahtev za pripremu refundacije.');}
+  const reason=typeof body?.reason==='string'?body.reason.trim():'';
+  if(body?.confirmed!==true||!Number.isSafeInteger(body.revision)||reason.length<5||reason.length>500)
+    return reply(400,'Potvrdite povrat cele pošiljke bez naplate i unesite referencu dokaza.');
+  if(body.revision!==order.operationsRevision)return reply(409,'Porudžbina je promenjena. Osvežite prikaz.');
+  if(!order.minimaxRefundDraft)return reply(409,'Priprema je dostupna za vraćenu nenaplaćenu pošiljku sa evidentiranim fiskalnim računom.');
+  if(!['available','manual'].includes(order.minimaxRefundDraft.status))return reply(200);
+  if(order.minimaxRefundDraft.status==='manual')return reply(409,'Originalni Minimax račun nije povezan. Koristite ručnu refundaciju.');
+
+  const db=env.DB;
+  const sourceId=Number((await db.prepare("SELECT external_id FROM minimax_sale_drafts WHERE order_id=? AND status='verified'")
+    .bind(order.id).first())?.external_id);
+  if(!Number.isSafeInteger(sourceId)||sourceId<=0)return reply(409,'Originalni Minimax račun nije povezan.');
+  const path=`orgs/81179/issuedinvoices/${sourceId}`;
+  let token,source;
+  try{
+    token=await mmLogin(env);
+    source=await mmGet(token,path);
+    verifyMinimaxRefundSource(source,order,sourceId);
+  }catch{
+    return reply(409,'Originalni izdat račun, stavke ili način plaćanja nisu potvrđeni u Minimax-u. Proverite račun iz porudžbine.');
+  }
+
+  const now=new Date().toISOString();
+  const batch=await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO minimax_refund_drafts(order_id,original_pfr,source_id,status,updated_at)
+      SELECT orders.id,?,?,'sending',? FROM orders JOIN order_operations o ON o.order_id=orders.id
+      JOIN fiscal_documents s ON s.order_id=orders.id AND s.kind='sale'
+      JOIN minimax_sale_drafts d ON d.order_id=orders.id AND d.status='verified' AND d.external_id=?
+      WHERE orders.id=? AND orders.status='shipped' AND orders.payment='Pouzećem' AND orders.tracking_number=?
+        AND o.revision=? AND json_extract(o.data_json,'$.fulfillment')='returned'
+        AND json_extract(o.data_json,'$.paymentStatus')='unpaid'
+        AND COALESCE(json_extract(o.data_json,'$.remittanceDate'),'')=''
+        AND s.pfr_key=? AND s.issued_at=? AND ${fiscalGuard()}`).bind(order.fiscalControl.sale.pfrNumber,sourceId,now,
+        sourceId,order.id,order.trackingNumber,body.revision,order.fiscalControl.sale.pfrNumber.toUpperCase(),order.fiscalControl.sale.issuedAt),
+    db.prepare(`INSERT INTO order_events(order_id,event_type,note,created_at)
+      SELECT ?,'minimax_refund_requested',?,? WHERE changes()=1`).bind(order.id,reason,now)
+  ]);
+  if(!batch[0].meta.changes){
+    order=await getOrderById(db,order.id,env);
+    return order.minimaxRefundDraft && order.minimaxRefundDraft.status!=='available'?reply(200):reply(409,'Porudžbina je promenjena. Osvežite prikaz.');
+  }
+
+  let status='attention';
+  try{
+    const headers={Authorization:`Bearer ${token}`,Accept:'application/json'};
+    // Copy from the original so Minimax creates its own fiscal reference. The
+    // public invoice model does not expose all fiscal reference fields.
+    const copied=await mmRequest(MM_API+path+'/actions/copytocreditnote?rowVersion='+encodeURIComponent(source.RowVersion),{method:'PUT',headers});
+    const id=mmLocation(copied.headers.get('Location'));
+    mmDemand(id!==sourceId,'MINIMAX_REFUND_DRAFT');
+    await db.prepare("UPDATE minimax_refund_drafts SET external_id=? WHERE order_id=? AND status='sending'").bind(id,order.id).run();
+    const draftPath=`orgs/81179/issuedinvoices/${id}`;
+    const draft=await mmGet(token,draftPath);
+    verifyMinimaxRefundDraft(draft,source,order,id);
+    await mmRequest(MM_API+draftPath,{method:'PUT',headers:{...headers,'Content-Type':'application/json'},
+      body:JSON.stringify({...draft,CustomerIDType:'10',CustomerID:FISCAL_TAXPAYER_ID})});
+    const updated=await mmGet(token,draftPath);
+    verifyMinimaxRefundDraft(updated,source,order,id);
+    mmDemand(String(updated.CustomerIDType)==='10' && updated.CustomerID===FISCAL_TAXPAYER_ID,'MINIMAX_REFUND_BUYER_ID');
+    status='ready';
+  }catch{
+    // A failed or lost response after copying may still leave a draft. The
+    // original PFR stays locked to this single attempt, even without a link.
+  }
+  await db.prepare("UPDATE minimax_refund_drafts SET status=?,updated_at=? WHERE order_id=? AND status='sending'")
+    .bind(status,new Date().toISOString(),order.id).run();
+  order=await getOrderById(db,order.id,env);
+  return reply(200);
+}
+
 async function minimaxSaleDraftView(env,order,checkDeleted=false) {
   const db=env.DB;
   const job=await db.prepare('SELECT status,external_id,last_error FROM minimax_sale_drafts WHERE order_id=?').bind(order.id).first();
@@ -2860,7 +3013,7 @@ async function minimaxSaleDraftView(env,order,checkDeleted=false) {
   const id=job.external_id;
   const draft={
     status:job.status, reference:`WEBSHOP:${order.id}`, error:job.last_error, connected:minimaxSaleEnabled(env),
-    link:id?`https://moj.minimax.rs/RS/VA/WebUI/IzdanRacun/IzdanRacunView.aspx?iracid=${id}&pgat=pgatv`:null
+    link:id?minimaxInvoiceLink(id):null
   };
   if(order.status!=='cancelled'||!id||order.fiscalControl?.sale)return draft;
 
