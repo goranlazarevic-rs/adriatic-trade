@@ -54,6 +54,7 @@ on:
       - "cloudflare-d1-checkout-availability-v1.sql"
       - "cloudflare-d1-admin-availability-v1.sql"
       - "cloudflare-d1-minimax-sale-drafts-v1.sql"
+      - "cloudflare-d1-minimax-refund-drafts-v1.sql"
       - "admin.html"
       - "checkout.html"
       - "dostava-placanje.html"
@@ -111,6 +112,7 @@ on:
       - "cloudflare-d1-checkout-availability-v1.sql"
       - "cloudflare-d1-admin-availability-v1.sql"
       - "cloudflare-d1-minimax-sale-drafts-v1.sql"
+      - "cloudflare-d1-minimax-refund-drafts-v1.sql"
       - "admin.html"
       - "checkout.html"
       - "dostava-placanje.html"
@@ -174,7 +176,7 @@ jobs:
           node tests/local-delivery.mjs
           node --test tests/payment-qr.mjs
           node tests/notification-outbox.mjs
-          node --test tests/first-sale-fiscal.mjs tests/minimax-sale-drafts.mjs
+          node --test tests/first-sale-fiscal.mjs tests/minimax-sale-drafts.mjs tests/minimax-refund-drafts.mjs
           node --test tests/fiscal-archive.mjs
           node tests/checkout-security.mjs
           node tests/checkout-availability.mjs
@@ -296,11 +298,13 @@ jobs:
 
       - name: Create deployment configuration
         env:
+          MINIMAX_REFUND_DRAFTS: ${{ vars.MINIMAX_REFUND_DRAFTS }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           jq -n \
             --arg account_id "$CLOUDFLARE_ACCOUNT_ID" \
             --arg database_id "$D1_DATABASE_ID" \
+            --arg minimax_refund_drafts "$MINIMAX_REFUND_DRAFTS" \
             '{
               name: "adriatic-trade-orders",
               main: "worker/adriatic-trade-worker-v4.5.0.js",
@@ -309,7 +313,7 @@ jobs:
               account_id: $account_id,
               d1_databases: [{binding: "DB", database_name: "adriatic-trade-orders-db", database_id: $database_id}],
               r2_buckets: [{binding: "RECEIPTS", bucket_name: "adriatic-trade-receipts"}],
-              vars: {FIRST_SALE_MODE: "manual-minimax", MINIMAX_AUTO_DRAFTS: "yes", WEBSHOP_ADVANCE_DISABLED: "yes", CHECKOUT_SKUS: "10086,10012,10306", TURNSTILE_SITE_KEY: "0x4AAAAAAFEPtKXCu1OUJtJ2"}
+              vars: {FIRST_SALE_MODE: "manual-minimax", MINIMAX_AUTO_DRAFTS: "yes", MINIMAX_REFUND_DRAFTS: (if $minimax_refund_drafts == "yes" then "yes" else "no" end), WEBSHOP_ADVANCE_DISABLED: "yes", CHECKOUT_SKUS: "10086,10012,10306", TURNSTILE_SITE_KEY: "0x4AAAAAAFEPtKXCu1OUJtJ2"}
             }' > wrangler.deploy.json
 
       - name: Record D1 recovery point before production migrations
@@ -339,6 +343,7 @@ jobs:
           npx --yes wrangler@4 d1 execute adriatic-trade-orders-db --remote --config wrangler.deploy.json --file cloudflare-d1-checkout-availability-v1.sql
           npx --yes wrangler@4 d1 execute adriatic-trade-orders-db --remote --config wrangler.deploy.json --file cloudflare-d1-admin-availability-v1.sql
           npx --yes wrangler@4 d1 execute adriatic-trade-orders-db --remote --config wrangler.deploy.json --file cloudflare-d1-minimax-sale-drafts-v1.sql
+          npx --yes wrangler@4 d1 execute adriatic-trade-orders-db --remote --config wrangler.deploy.json --file cloudflare-d1-minimax-refund-drafts-v1.sql
 
       - name: Read existing intake mode before production deployment
         env:
@@ -353,7 +358,7 @@ jobs:
           APPROVED_SHA: ${{ inputs.approved_sha }}
         run: bash scripts/check-worker-release.sh
 
-      - name: Deploy Worker v4.15.6
+      - name: Deploy Worker v4.15.7
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -364,9 +369,9 @@ jobs:
           for ATTEMPT in 1 2 3 4 5 6; do
             RESPONSE=$(curl --fail-with-body --silent --show-error \
               -H 'Cache-Control: no-cache' \
-              "https://adriatic-trade-orders.lakifinance.workers.dev/?deploy=4.15.6-$ATTEMPT")
+              "https://adriatic-trade-orders.lakifinance.workers.dev/?deploy=4.15.7-$ATTEMPT")
             printf '%s\n' "$RESPONSE"
-            if printf '%s' "$RESPONSE" | jq -e '.ok == true and .version == "4.15.6" and .firstSaleFiscal == true and .webshopAdvanceDisabled == true and (.minimaxAutoDrafts | type) == "boolean" and .database == true and .receipts == true and .security == true and .inquiries == true'; then
+            if printf '%s' "$RESPONSE" | jq -e '.ok == true and .version == "4.15.7" and .firstSaleFiscal == true and .webshopAdvanceDisabled == true and (.minimaxAutoDrafts | type) == "boolean" and (.minimaxRefundDrafts | type) == "boolean" and .database == true and .receipts == true and .security == true and .inquiries == true'; then
               exit 0
             fi
             sleep 5

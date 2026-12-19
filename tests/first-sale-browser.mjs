@@ -11,8 +11,16 @@ const server=http.createServer((req,res)=>{const file=path.join(root,new URL(req
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXECUTABLE?{executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--in-process-gpu']}:{})});
 try{for(const width of [1440,390,320]){
   const h=harness();h.ctx.env.FIRST_SALE_MODE='manual-minimax';const id=await h.add('AT-20261103-BROWSER',{local:false});
+  const refundLink='https://moj.minimax.rs/RS/VA/WebUI/IzdanRacun/IzdanRacunView.aspx?iracid=30002&pgat=pgatv';
+  const refundRequests=[];
   const page=await browser.newPage({viewport:{width,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
   await page.route('https://**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.hostname!==host){if(u.pathname.endsWith('adriatic-trade-logo-header.png'))return route.fulfill({contentType:'image/png',body:fs.readFileSync('assets/img/adriatic-trade-logo-header.png')});return route.abort();}
+    if(u.pathname.endsWith('/minimax-refund-draft')&&r.method()==='POST'){
+      refundRequests.push(r.postDataJSON());
+      const order=await h.get(id);
+      order.minimaxRefundDraft={status:'ready',link:refundLink};
+      return route.fulfill({json:{ok:true,order},headers:{'Access-Control-Allow-Origin':'*'}});
+    }
     const requestHeaders={...r.headers()};delete requestHeaders.origin;requestHeaders.Origin='https://adriatictrade.rs';
     const response=await h.ctx.run(new Request(r.url(),{method:r.method(),headers:requestHeaders,...(['GET','HEAD'].includes(r.method())?{}:{body:r.postDataBuffer()})}));
     return route.fulfill({status:response.status,headers:{...Object.fromEntries(response.headers),'Access-Control-Allow-Origin':'*'},body:Buffer.from(await response.arrayBuffer())});});
@@ -50,5 +58,34 @@ try{for(const width of [1440,390,320]){
   if(process.env.QA_SCREENSHOT_DIR){fs.mkdirSync(process.env.QA_SCREENSHOT_DIR,{recursive:true});await page.locator('[data-admin-detail]').screenshot({path:process.env.QA_SCREENSHOT_DIR+'/first-sale-'+width+'.png'});}
   await shipping.locator('[name="courier"]').fill('Synthetic courier');await shipping.locator('[name="trackingNumber"]').fill('SYNTHETIC-903');await shipping.locator('button[type="submit"]').click();await page.getByRole('heading',{name:'Pošiljka je poslata'}).waitFor();
   assert.equal((await h.get(id)).status,'shipped');assert.equal(h.state.emails.at(-1).attachments,undefined);assert.deepEqual(errors,[]);assert.ok(await page.locator('body').evaluate(el=>el.scrollWidth<=innerWidth+1));
+  if(width===390){
+    assert.equal(await page.getByRole('button',{name:'Pripremi refundaciju u Minimax-u'}).count(),0);
+    for(const migration of ['cloudflare-d1-minimax-sale-drafts-v1.sql','cloudflare-d1-minimax-refund-drafts-v1.sql']){
+      h.sql.exec(fs.readFileSync(migration,'utf8'));
+    }
+    Object.assign(h.ctx.env,{MINIMAX_AUTO_DRAFTS:'yes',MINIMAX_REFUND_DRAFTS:'yes',MINIMAX_USERNAME:'adriatic-webshop-live',
+      MINIMAX_CLIENT_ID:'synthetic',MINIMAX_CLIENT_SECRET:'synthetic',MINIMAX_PASSWORD:'synthetic'});
+    const now=new Date().toISOString();
+    h.sql.prepare("INSERT INTO minimax_sale_drafts(order_id,status,created_at,updated_at,external_id) VALUES(?,'verified',?,?,30001)").run(id,now,now);
+    const returned=await h.operations(id,{fulfillment:'returned'});
+    assert.equal(returned.status,200);
+    const revision=(await returned.json()).order.operationsRevision;
+    await page.reload();
+    const refund=page.locator('[data-minimax-refund-draft]');
+    await refund.locator('[name="reason"]').fill('Pošta: dokaz 123, otkupnina 0');
+    const prepare=refund.getByRole('button',{name:'Pripremi refundaciju u Minimax-u'});
+    await prepare.evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}));
+    await prepare.click();
+    assert.equal(refundRequests.length,0);
+    await refund.locator('[name="confirmed"]').check();
+    await prepare.click();
+    const link=page.getByRole('link',{name:'Otvori nacrt refundacije u Minimax-u'});
+    await link.waitFor();
+    assert.equal(await link.getAttribute('href'),refundLink);
+    assert.deepEqual(refundRequests,[{reason:'Pošta: dokaz 123, otkupnina 0',confirmed:true,revision}]);
+    assert.equal(await prepare.count(),0);
+    assert.deepEqual(errors,[]);
+    assert.ok(await page.locator('body').evaluate(el=>el.scrollWidth<=innerWidth+1));
+  }
   await page.close();console.log(`PASS first-sale browser ${width}px: confirm -> original fiscal PDF -> blocked pending email -> retry -> manual courier handoff; no overflow or page errors`);
 }}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

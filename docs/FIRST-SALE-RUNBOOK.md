@@ -47,6 +47,17 @@ Ako priprema stane pre prenosa, možete **Ponoviti pripremu nacrta** ili preći 
 
 Za postavljanje pristupa dodajte četiri Minimax vrednosti kao Cloudflare Secrets na produkcioni Worker `adriatic-trade-orders`: `MINIMAX_CLIENT_ID`, `MINIMAX_CLIENT_SECRET`, `MINIMAX_USERNAME`, `MINIMAX_PASSWORD`. Pristupni podaci ostaju u serveru. Proverite `webshopAdvanceDisabled` i `minimaxAutoDrafts` u produkcionom statusu. Svaki prenos proverava numeraciju, šifarnik plaćanja i artikle pre kreiranja. Probni Worker nema ulogu u ovom toku.
 
+## Vraćena pošiljka bez naplaćene otkupnine
+
+1. Uporedite praćenje pošiljke sa dokazom o povratu i proverite kod Pošte ili kurira da otkupnina nije naplaćena. Potvrdite da je vraćena cela pošiljka. U panelu otvorite poslatu porudžbinu i evidentirajte **Vraćena**. Naplata ostaje **Nenaplaćena**.
+2. U odeljku **Fiskalni račun** unesite referencu dokaza, proverite da u Minimax-u već ne postoji nacrt ili izdata refundacija za isti račun, označite potvrdu i kliknite **Pripremi refundaciju u Minimax-u**. Dugme se prikazuje kada je funkcija uključena i postoji potvrđena veza s originalnim računom i njegov arhivirani PDF.
+3. Otvorite nacrt iz panela. U Minimax-u proverite da su referentni PFR broj i vreme isti kao na originalnom fiskalnom računu, da su sve stavke i dostava obuhvaćene s negativnim količinama i da je bruto iznos jednak originalu s obrnutim predznakom. Proverite **ID kupca → 10: PIB kupca → 115051176** i **Način plaćanja → Drugo**, kao na izvornom računu za ovu vrstu pouzeća. Proverite datum i poslovni prostor, pa kliknite **Izdaj** u Minimax-u.
+4. Iz Minimax-a preuzmite originalni PDF refundacije. U panelu izaberite **Evidentiraj punu refundaciju**, povežite je s originalnim PFR-om i evidentirajte dostavljanje. Sačuvajte i dokaz o povratu i nenaplaćenoj otkupnini. Količinu vratite u webshop kvotu tek posle pregleda i potvrde da je roba ponovo raspoloživa za prodaju.
+
+Ako panel traži proveru ishoda, otvorite postojeći nacrt ili ga pronađite u Minimax-u po originalnom računu. Pre ručnog kopiranja utvrdite da prethodni zahtev nije ostavio dokument. Za račun izdat van povezanog nacrta koristite **Kopiraj → U knjižno odobrenje** na originalu u Minimax-u. Naplaćena otkupnina, delimičan povrat ili lična dostava obrađuju se zasebno.
+
+Pre uključivanja u produkciji, u odobrenoj Minimax obuci proveriti da API akcija `copytocreditnote` vraća `Location` nacrta, da se nacrt otvara i da unos PIB-a preko API-ja čuva referentni PFR broj i vreme prikazane u Minimax-u. Potvrditi da postoji tačno jedan neizdat nacrt nakon ponovljenog zahteva. Zatim postaviti produkcionu GitHub Actions promenljivu `MINIMAX_REFUND_DRAFTS=yes` i objaviti odobrenu verziju. Objava primenjuje aditivnu D1 migraciju `cloudflare-d1-minimax-refund-drafts-v1.sql`. Podrazumevana vrednost promenljive je `no`. Nakon objave proveriti da status servisa prikazuje `minimaxRefundDrafts: true`.
+
 ## Greške i refundacije
 
 - Greška mejla zadržava PFR vezu, PDF i isti zahtev. Koristiti proveru/ponavljanje slanja; ne ponavljati fiskalizaciju. Posle isteka bezbednog retry prozora potrebna je provera email servisa, bez zaobilaženja upozorenja.
