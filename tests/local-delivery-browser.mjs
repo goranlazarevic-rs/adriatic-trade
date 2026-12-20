@@ -22,8 +22,10 @@ const options={headless:true};
 if(process.env.CHROMIUM_EXECUTABLE){options.executablePath=process.env.CHROMIUM_EXECUTABLE;options.args=['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--in-process-gpu'];}
 const results=[];
 try{
- for(const [mode,width,height]of[['ips-offline-desktop',1440,1000],['bank-transfer-mobile',390,844],['ips-at-handover-mobile',390,844]]){
+ for(const [mode,width,height]of[['ips-offline-desktop',1440,1000],['bank-transfer-mobile',390,844],['ips-at-handover-mobile',390,844],['pickup-sombor-mobile',390,844]]){
   const h=harness(),id=await h.add('AT-20261010-654321',{local:false});h.state.qr='error';
+  const pickup=mode.startsWith('pickup');
+  if(pickup){h.ctx.env.WEBSHOP_ADVANCE_DISABLED='yes';h.sql.prepare("UPDATE orders SET city='Sombor',postal_code='25000',address='Test adresa 12' WHERE id=?").run(id);}
   const browser=await chromium.launch(options);
   try{
    const page=await browser.newPage({viewport:{width,height}}),errors=[],calls=[];
@@ -59,12 +61,20 @@ try{
      assert.match(pdf.pageSize,/595\.2.*841\.8/);
      assert.equal(calls.filter(call=>call.method==='POST').length,0);
     }
-   await page.locator('[data-local-delivery]').click();
-   await page.locator('[data-local-payment="bank_transfer"]').waitFor();
+   if(pickup){
+    await page.getByRole('button',{name:'Odobri lično preuzimanje u Novom Sadu',exact:true}).waitFor();
+    assert.equal(await page.locator('[data-local-delivery]').count(),0);
+    await page.locator('[data-local-pickup]').click();
+    await page.locator('[data-admin-detail] .notice').filter({hasText:'Lično preuzimanje u Novom Sadu je odobreno.'}).first().waitFor();
+    assert.equal(await page.locator('[data-print-label]').count(),0);
+   }else{
+    await page.locator('[data-local-delivery]').click();
+    await page.locator('[data-local-payment="bank_transfer"]').waitFor();
+   }
    assert.equal((await h.get(id)).shipping,0);assert.equal((await h.get(id)).total,598);
    assert.equal(await page.locator('[data-local-payment="cash"]').count(),0);
-   const atHandover=mode.startsWith('ips-at-handover');
-   if(atHandover){
+   const atHandover=mode.startsWith('ips-at-handover')||pickup;
+   if(atHandover&&!pickup){
     await page.getByRole('button',{name:'IPS pri preuzimanju',exact:true}).click();
     await page.getByText(/Ako do otpreme nema uplate/).waitFor();
    }
@@ -93,6 +103,12 @@ try{
    }
    assert.doesNotMatch(confirmation.html,/U prilogu je PNG/);
    const scheduled=page.locator('[data-local-schedule-form]');
+   if(pickup){
+    assert.equal(await scheduled.locator('[name="location"]').getAttribute('placeholder'),'Upišite tačno dogovoreno mesto u Novom Sadu');
+    assert.equal(await scheduled.locator('[name="location"]').inputValue(),'');
+    assert.match(confirmation.html,/Lično preuzimanje u Novom Sadu/);
+    assert.doesNotMatch(confirmation.html,/Sombor|Test adresa 12/);
+   }
    await scheduled.locator('[name="date"]').fill('2099-01-01');await scheduled.locator('[name="timeWindow"]').fill('17:00–19:00');await scheduled.locator('[name="location"]').fill('Test lokacija — Novi Sad');await scheduled.locator('button[type="submit"]').click();
    const delivered=page.locator('[data-local-delivered-form]');await delivered.waitFor();
    const before=calls.filter(c=>c.path.endsWith('/local-delivered')).length;
@@ -103,7 +119,7 @@ try{
    await delivered.locator('[name="receipt"]').setInputFiles({name:'test-prilog.pdf',mimeType:'application/pdf',buffer:receiptFixture});
    if(artifactDir)await page.locator('[data-admin-detail]').screenshot({path:path.join(artifactDir,mode+'-before-delivery.png')});
    await delivered.locator('button[type="submit"]').click();await page.getByRole('heading',{name:'Porudžbina je lično isporučena'}).waitFor();
-   const final=await h.get(id);assert.equal(final.operations.paymentStatus,'paid');assert.equal(final.operations.paymentMethod,'bank_transfer');assert.equal(final.operations.paymentReference,'TEST IZVOD 42 / stavka 3');assert.equal(final.operations.fulfillment,'delivered');assert.equal(final.total,598);assert.equal(final.receiptFilename,'test-prilog.pdf');assert.ok(h.receiptFiles.has(final.receiptKey));
+   const final=await h.get(id);if(pickup)assert.equal(final.delivery.city,'Sombor');assert.equal(final.operations.paymentStatus,'paid');assert.equal(final.operations.paymentMethod,'bank_transfer');assert.equal(final.operations.paymentReference,'TEST IZVOD 42 / stavka 3');assert.equal(final.operations.fulfillment,'delivered');assert.equal(final.total,598);assert.equal(final.receiptFilename,'test-prilog.pdf');assert.ok(h.receiptFiles.has(final.receiptKey));
    const email=h.state.emails.at(-1);assert.match(email.html,/Fiskalni račun je u prilogu/);assert.equal(email.attachments.length,1);assert.equal(Buffer.from(email.attachments[0].content,'base64').length,receiptFixture.length);
    const download=page.waitForEvent('download');await page.locator('[data-receipt]').click();const file=await download;assert.equal(file.suggestedFilename(),'test-prilog.pdf');
    assert.deepEqual(errors,[]);assert.ok(await page.locator('body').evaluate(el=>el.scrollWidth)<=width);
@@ -119,4 +135,4 @@ try{
   }finally{await browser.close();}
  }
 }finally{await new Promise(resolve=>server.close(resolve));}
-assert.equal(results.length,3);
+assert.deepEqual(results,['ips-offline-desktop','bank-transfer-mobile','ips-at-handover-mobile','pickup-sombor-mobile']);

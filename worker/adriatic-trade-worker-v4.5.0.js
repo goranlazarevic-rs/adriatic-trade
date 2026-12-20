@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.6",
+        version: "4.15.7",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -392,7 +392,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS courier_export_access(id INTEGER PRIMARY KEY AUTOINCREMENT,batch_id TEXT NOT NULL,created_at TEXT NOT NULL,actor TEXT NOT NULL)').run();
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_courier_export_batch ON courier_export_orders(batch_id)').run();
   if (url.pathname === '/admin/probe-orders' || url.pathname.startsWith('/admin/probe-orders/')) return mmHandleProbeOrder(request,env,url,origin);
-  const excludeLocal="NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='local_delivery_approved')";
+  const excludeLocal="NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type IN ('local_delivery_approved','local_pickup_approved'))";
   const exportReady=excludeLocal+" AND orders.status='confirmed' AND json_extract(order_operations.data_json,'$.fulfillment')='ready' AND NOT EXISTS(SELECT 1 FROM courier_export_orders WHERE order_id=orders.id)";
   if(request.method==='GET' && url.pathname==='/admin/attention') {
     const result=await env.DB.prepare(`SELECT
@@ -493,18 +493,41 @@ async function handleAdmin(request, env, url, origin, ctx) {
     if (order.status !== "new") {
       return json({ ok: false, error: "Besplatna lokalna dostava može se odobriti samo pre potvrde porudžbine." }, 409, origin);
     }
-    if (order.delivery.method !== "Dostava na adresu" || normalizePlace(order.delivery.city) !== "novi sad") {
-      return json({ ok: false, error: "Lokalna dostava može se odobriti samo za dostavu na adresu u Novom Sadu." }, 409, origin);
+    // The original delivery address stays immutable. Pickup is a separate explicit admin decision.
+    let mode = "delivery";
+    try {
+      const raw = await request.text();
+      if (raw.trim()) {
+        const body = JSON.parse(raw);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw Error("body");
+        if (Object.hasOwn(body,"mode")) mode = body.mode;
+      }
+    } catch { return json({ok:false,error:"Neispravan zahtev za ličnu isporuku."},400,origin); }
+    if (!["delivery","pickup"].includes(mode)) return json({ok:false,error:"Nepoznat način lične isporuke."},400,origin);
+    const pickup = mode === "pickup";
+    if (pickup ? !["Dostava na adresu","Paketomat"].includes(order.delivery.method)
+      : order.delivery.method !== "Dostava na adresu" || normalizePlace(order.delivery.city) !== "novi sad") {
+      return json({ ok: false, error: "Lokalna dostava na adresu važi samo za Novi Sad. Za drugi grad izaberite dogovoreno lično preuzimanje u Novom Sadu." }, 409, origin);
     }
-    if (order.shipping === 0) {
+    if (order.shipping <= 0 || isApprovedLocalDelivery(order)) {
       return json({ ok: false, error: "Dostava je već besplatna." }, 409, origin);
     }
+    if (order.operations.paymentStatus !== "unpaid" || order.fiscalControl?.sale) {
+      return json({ok:false,error:"Lično preuzimanje se odobrava samo za nenaplaćenu porudžbinu bez evidentiranog fiskalnog računa."},409,origin);
+    }
     const now = new Date().toISOString();
+    const payment = pickup || webshopAdvanceDisabled(env) ? LOCAL_PAYMENT_IPS_AT_HANDOVER : LOCAL_PAYMENT_IPS;
+    const eventType = pickup ? "local_pickup_approved" : "local_delivery_approved";
+    const note = pickup ? "Administrator · Odobreno lično preuzimanje u Novom Sadu po dogovoru sa kupcem. Izvorna adresa nije menjana. Plaćanje: "
+      : "Administrator · Odobrena besplatna lokalna dostava za Novi Sad. Plaćanje: ";
     const results = await env.DB.batch([
-      env.DB.prepare("UPDATE orders SET shipping = 0, total = goods_total, payment = ?, updated_at = ? WHERE id = ? AND status = 'new' AND shipping > 0")
-        .bind(webshopAdvanceDisabled(env)?LOCAL_PAYMENT_IPS_AT_HANDOVER:LOCAL_PAYMENT_IPS, now, order.id),
-      env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, 'local_delivery_approved', ?, ? WHERE changes()=1")
-        .bind(order.id, "Administrator · Odobrena besplatna lokalna dostava za Novi Sad. Plaćanje: "+(webshopAdvanceDisabled(env)?LOCAL_PAYMENT_IPS_AT_HANDOVER:LOCAL_PAYMENT_IPS)+".", now)
+      env.DB.prepare(`UPDATE orders SET shipping = 0, total = goods_total, payment = ?, updated_at = ?
+        WHERE id = ? AND status = 'new' AND shipping > 0 AND shipping=? AND total=? AND payment=?
+        AND EXISTS(SELECT 1 FROM order_operations WHERE order_id=orders.id AND revision=? AND COALESCE(json_extract(data_json,'$.paymentStatus'),'unpaid')='unpaid')
+        AND NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type IN ('local_delivery_approved','local_pickup_approved'))`)
+        .bind(payment, now, order.id, order.shipping, order.total, order.payment, order.operationsRevision),
+      env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, ?, ?, ? WHERE changes()=1")
+        .bind(order.id, eventType, note+payment+".", now)
     ]);
     if (!results[0].meta.changes) return json({ ok: false, error: "Porudžbina je u međuvremenu promenjena. Osvežite prikaz." }, 409, origin);
     return json({ ok: true, order: await getOrderById(env.DB, order.id, env) }, 200, origin);
@@ -518,7 +541,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     if (typeof body?.method !== "string" || !Object.hasOwn(LOCAL_PAYMENT_METHODS, body.method)) {
       return json({ ok: false, error: "Lična dostava se plaća isključivo na račun, IPS QR kodom ili bankarskim transferom." }, 400, origin);
     }
-    if (webshopAdvanceDisabled(env) && body.method !== 'ips_at_handover') {
+    if ((isApprovedLocalPickup(order) || webshopAdvanceDisabled(env)) && body.method !== 'ips_at_handover') {
       return json({ok:false,error:'Lična dostava se plaća IPS-om pri preuzimanju.'},409,origin);
     }
     const payment = LOCAL_PAYMENT_METHODS[body.method];
@@ -773,7 +796,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     if (isApprovedLocalDelivery(order) && !isBankLocalPayment(order)) {
       return json({ ok: false, error: "Prvo izaberite IPS ili uplatu na račun. Gotovina nije dostupna za ličnu dostavu." }, 409, origin);
     }
-    if (webshopAdvanceDisabled(env) && isBankLocalPayment(order) && !isIpsAtHandover(order)) {
+    if ((isApprovedLocalPickup(order) || webshopAdvanceDisabled(env)) && isBankLocalPayment(order) && !isIpsAtHandover(order)) {
       return json({ok:false,error:'Za potvrdu lične dostave izaberite IPS pri preuzimanju.'},409,origin);
     }
     const sendPaymentInstructions = isBankLocalPayment(order) && !isIpsAtHandover(order);
@@ -979,7 +1002,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     const now = new Date().toISOString();
     const results = await commitNotification(env, order.id, [
       env.DB.prepare(`UPDATE orders SET status='shipped', shipped_at=?, updated_at=?, courier=?, tracking_number=?, tracking_url=?, receipt_key=?, receipt_filename=?
-        WHERE id=? AND status='confirmed' AND NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='local_delivery_approved') ${firstSaleEnabled(env)?'AND '+fiscalGuard():''}`)
+        WHERE id=? AND status='confirmed' AND NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type IN ('local_delivery_approved','local_pickup_approved')) ${firstSaleEnabled(env)?'AND '+fiscalGuard():''}`)
         .bind(now, now, courier, trackingNumber, trackingUrl || null, receiptKey || null, receiptFilename || null, order.id),
       env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, 'shipped', ?, ? WHERE changes()=1")
         .bind(order.id, `Porudžbina je poslata: ${courier}, broj pošiljke ${trackingNumber}. Email je sačuvan za slanje.`, now)
@@ -1429,14 +1452,14 @@ function statusConfirmedEmailHtml(order, qrAttached = false) {
   const qrNotice = qrAttached ? `<p>U prilogu je PNG slika NBS IPS QR koda. Skenirajte je ili je uvezite iz galerije u aplikaciji svoje banke. Pre potvrde proverite primaoca, račun, iznos i poziv na broj prema instrukcijama ispod.</p><p>Ovo su instrukcije za uplatu na račun. NBS IPS QR nije fiskalni račun niti potvrda izvršene uplate. Fiskalni dokument dostavljamo zasebno.</p>` : isIpsLocalPayment(order) ? `<p>IPS QR trenutno nije dostupan. Uplatu izvršite običnim bankarskim transferom prema sledećim instrukcijama.</p>` : "";
   const paymentNotice = isBankLocalPayment(order)
     ? `<div style="margin-top:18px;padding:16px 18px;background:#eef5f8;border:1px solid #d9e7ec;border-radius:12px;color:#40545f;font-size:14px;line-height:1.6;">
-        <strong>Uplata na račun za besplatnu ličnu dostavu</strong>
+        <strong>${isApprovedLocalPickup(order) ? "Plaćanje pri ličnom preuzimanju u Novom Sadu" : "Uplata na račun za besplatnu ličnu dostavu"}</strong>
         ${isIpsAtHandover(order) ? IPS_AT_HANDOVER_NOTICE : qrNotice + bankTransferEmailHtml(order)}
       </div>`
     : `<div style="margin-top:18px;padding:16px 18px;background:#f7f5f0;border-radius:12px;color:#4f5c65;font-size:14px;line-height:1.6;">Obavestićemo vas čim pošiljku preuzme kurirska služba. Plaćanje ostaje <strong>pouzećem</strong>.</div>`;
   return emailShell(`
     <div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#b69a69;font-weight:700;">Porudžbina je potvrđena</div>
     <h1 style="font-size:25px;line-height:1.22;margin:8px 0 10px;color:#10283d;">Vaša porudžbina je potvrđena.</h1>
-    <p style="margin:0 0 22px;color:#4f5c65;font-size:15px;line-height:1.65;">Hvala, ${escapeHtml(order.customer.firstName)}. Porudžbina <strong>${escapeHtml(order.id)}</strong> je potvrđena i pripremamo je za slanje.</p>
+    <p style="margin:0 0 22px;color:#4f5c65;font-size:15px;line-height:1.65;">Hvala, ${escapeHtml(order.customer.firstName)}. Porudžbina <strong>${escapeHtml(order.id)}</strong> je potvrđena i pripremamo je za ${isApprovedLocalPickup(order) ? "lično preuzimanje" : "slanje"}.</p>
 
     ${summaryTable(rows, order)}
 
@@ -1593,13 +1616,14 @@ function customerOrderRows(order) {
 }
 
 function customerDeliveryBlock(order) {
-  const deliveryText = order.delivery.method === "Dostava na adresu"
+  const pickup = isApprovedLocalPickup(order);
+  const deliveryText = pickup ? "Preuzimanje u Novom Sadu. Tačan termin i mesto dogovaramo sa vama; porudžbina neće biti poslata kurirskom službom." : order.delivery.method === "Dostava na adresu"
     ? `${escapeHtml(order.delivery.address)}, ${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}`
     : `Paketomat · ${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}. Kurirska služba može poslati SMS/Viber poruku ili link za izbor dostupne lokacije.`;
 
   return `
     <div style="margin-top:20px;padding:16px 18px;background:#fbfaf7;border:1px solid #e8e3d8;border-radius:12px;color:#4f5c65;font-size:14px;line-height:1.6;">
-      <strong style="display:block;margin-bottom:4px;color:#10283d;">Isporuka: ${escapeHtml(order.delivery.method)}</strong>
+      <strong style="display:block;margin-bottom:4px;color:#10283d;">Isporuka: ${pickup ? "Lično preuzimanje u Novom Sadu" : escapeHtml(order.delivery.method)}</strong>
       ${deliveryText}<br>
       <strong style="color:#10283d;">Plaćanje:</strong> ${escapeHtml(order.payment || "Pouzećem")}
     </div>`;
@@ -1615,11 +1639,17 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+function isApprovedLocalPickup(order) {
+  return ["Dostava na adresu","Paketomat"].includes(order.delivery.method)
+    && order.shipping === 0
+    && (order.events || []).some(event => event.event_type === "local_pickup_approved");
+}
+
 function isApprovedLocalDelivery(order) {
-  return order.delivery.method === "Dostava na adresu"
+  return isApprovedLocalPickup(order) || (order.delivery.method === "Dostava na adresu"
     && normalizePlace(order.delivery.city) === "novi sad"
     && order.shipping === 0
-    && (order.events || []).some(event => event.event_type === "local_delivery_approved");
+    && (order.events || []).some(event => event.event_type === "local_delivery_approved"));
 }
 
 function isBankLocalPayment(order) {

@@ -137,10 +137,11 @@ export async function createDispatchNote(order, { origin, lockerAddress, courier
 
   const customer = order.customer ?? {};
   const delivery = order.delivery ?? {};
-  const local = order.courier === 'Lična dostava' || order.events?.some(event => event.event_type === 'local_delivery_approved');
-  const toLocker = delivery.method === 'Paketomat';
+  const pickup = order.events?.some(event => event.event_type === 'local_pickup_approved');
+  const local = pickup || order.courier === 'Lična dostava' || order.events?.some(event => event.event_type === 'local_delivery_approved');
+  const toLocker = !local && delivery.method === 'Paketomat';
   const localAddress = local && order.operations?.localDelivery?.location;
-  const address = localAddress || delivery.address || (toLocker ? lockerAddress : '');
+  const address = pickup ? localAddress || 'Mesto preuzimanja: dogovoriti u Novom Sadu' : localAddress || delivery.address || (toLocker ? lockerAddress : '');
   const outgoing = ['rejected', 'cancelled'].includes(order.status) || order.operations?.fulfillment === 'returned';
   const issued = dateFormat.format(order.shippedAt ? new Date(order.shippedAt) : new Date());
 
@@ -154,7 +155,7 @@ export async function createDispatchNote(order, { origin, lockerAddress, courier
   const cardWidth = 82;
   const recipientX = 108;
   lineAt('POŠILJALAC', left, 51, 10, muted);
-  lineAt('PRIMALAC I ADRESA DOSTAVE', recipientX, 51, 10, muted);
+  lineAt(pickup?'PRIMALAC I MESTO PREUZIMANJA':'PRIMALAC I ADRESA DOSTAVE', recipientX, 51, 10, muted);
   const senderBottom = block([
     sender.name, sender.address, sender.identifiers, sender.phone,
     origin && `Mesto otpreme: ${origin}`,
@@ -163,7 +164,7 @@ export async function createDispatchNote(order, { origin, lockerAddress, courier
     `${customer.firstName ?? ''} ${customer.lastName ?? ''}`,
     toLocker && 'Paketomat',
     address || (toLocker && 'Lokacija paketomata: __________________'),
-    `${delivery.postalCode ?? ''} ${delivery.city ?? ''}`,
+    pickup ? 'Novi Sad' : `${delivery.postalCode ?? ''} ${delivery.city ?? ''}`,
     customer.phone,
   ], recipientX, 58, cardWidth);
 
@@ -176,7 +177,7 @@ export async function createDispatchNote(order, { origin, lockerAddress, courier
       (trackingNumber || order.trackingNumber) && `Broj pošiljke: ${trackingNumber || order.trackingNumber}`,
     ], left + 30, y, contentWidth - 30);
   } else {
-    lineAt('Lična dostava', left, y, 10, muted);
+    lineAt(pickup?'Lično preuzimanje':'Lična dostava', left, y, 10, muted);
     y += lineHeight;
   }
   y += 5;
