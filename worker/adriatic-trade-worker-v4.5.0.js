@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.7",
+        version: "4.15.8",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -187,7 +187,7 @@ export default {
 
     if (url.pathname === "/order") {
       if (request.method !== "POST") return json({ ok: false, error: "Method not allowed" }, 405, origin);
-      return handleCreateOrder(request, env, origin);
+      return handleCreateOrder(request, env, origin, ctx);
     }
 
     if (url.pathname === '/archive/fiscal' || url.pathname.startsWith('/archive/fiscal/')) {
@@ -225,7 +225,26 @@ export default {
   }
 };
 
-async function handleCreateOrder(request, env, origin) {
+// Optional marketing metadata: no raw URL, referrer, click ID, cookie or contact data.
+const MARKETING_SOURCES=new Set(['instagram_paid','instagram_organic','instagram_unmarked','facebook_paid','facebook_organic','facebook_unmarked','google_paid','google_organic','google_unmarked','meta_unmarked','other','direct_unmarked']);
+const ATTRIBUTION_SQL="(SELECT note FROM order_events WHERE order_id=orders.id AND event_type='marketing_attribution' ORDER BY id ASC LIMIT 1)";
+function normalizeAttribution(raw) {
+  if(!raw||raw.consent!==true||typeof raw.source!=='string'||!MARKETING_SOURCES.has(raw.source))return null;
+  const campaign=typeof raw.campaign==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(raw.campaign)?raw.campaign.toLowerCase():'';
+  return {source:raw.source,campaign,consent:true};
+}
+function storedAttribution(note) {
+  try{const result=normalizeAttribution(JSON.parse(note||'null'));return result?{source:result.source,campaign:result.campaign}:null;}catch{return null}
+}
+async function recordMarketingAttribution(db,order,raw){
+  // Best effort after quota admission. A failure cannot block purchase or modify its snapshot.
+  try{
+    const data=normalizeAttribution(raw);if(!data)return;
+    await db.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?,'marketing_attribution',?,? WHERE NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=? AND event_type='marketing_attribution')")
+      .bind(order.id,JSON.stringify(data),order.createdAt,order.id).run();
+  }catch{console.warn('Optional marketing attribution could not be recorded');}
+}
+async function handleCreateOrder(request, env, origin, ctx=null) {
   if (!ALLOWED_ORIGINS.has(origin)) {
     return json({ ok: false, error: "Origin not allowed" }, 403, origin);
   }
@@ -309,6 +328,12 @@ async function handleCreateOrder(request, env, origin) {
   } catch (error) {
     console.error("Order admission unavailable");
     return intakeError(origin);
+  }
+
+  // Original accepted submission only; a duplicate retry cannot overwrite source.
+  if(!duplicate&&normalizeAttribution(body?.attribution)){
+    const task=recordMarketingAttribution(env.DB,order,body.attribution);
+    if(ctx?.waitUntil){try{ctx.waitUntil(task)}catch{await task}}else await task;
   }
 
   if (!emailState.business) {
@@ -458,8 +483,13 @@ async function handleAdmin(request, env, url, origin, ctx) {
     const attention=url.searchParams.get('attention');
     const actions={new:"orders.status='new'",prepare:"orders.status='confirmed' AND COALESCE(json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.fulfillment'),'pending')='pending'",export:"orders.status='confirmed' AND json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.fulfillment')='ready' AND NOT EXISTS(SELECT 1 FROM courier_export_orders WHERE order_id=orders.id)",unpaid:"orders.status='shipped' AND COALESCE(json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.paymentStatus'),'unpaid')='unpaid'"};
     if(actions[attention])conditions.push(attention==='export'?`(${actions[attention]}) AND ${excludeLocal}`:actions[attention]);
+    const source=url.searchParams.get('source');
+    if(source==='unknown'||MARKETING_SOURCES.has(source)){
+      conditions.push(`COALESCE((SELECT CASE WHEN json_valid(note) THEN json_extract(note,'$.source') END FROM order_events WHERE order_id=orders.id AND event_type='marketing_attribution' ORDER BY id ASC LIMIT 1),'unknown')=?`);
+      params.push(source);
+    }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const stmt = env.DB.prepare(`SELECT orders.*, (SELECT data_json FROM order_operations WHERE order_id=orders.id) AS operations_json, EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='security_flag') AS security_flagged FROM orders ${where} ORDER BY created_at DESC LIMIT ?`).bind(...params, limit);
+    const stmt = env.DB.prepare(`SELECT orders.*, (SELECT data_json FROM order_operations WHERE order_id=orders.id) AS operations_json, EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='security_flag') AS security_flagged, ${ATTRIBUTION_SQL} AS marketing_attribution FROM orders ${where} ORDER BY created_at DESC LIMIT ?`).bind(...params, limit);
     const result = await stmt.all();
     return json({ ok: true, orders: (result.results || []).map(rowToOrder) }, 200, origin);
   }
@@ -1378,6 +1408,7 @@ async function getOrderById(db, id, env=null) {
   order.operationsRevision=operations?.revision || 0;
   const events = await db.prepare("SELECT event_type, note, created_at FROM order_events WHERE order_id = ? ORDER BY id ASC").bind(id).all();
   order.events = events.results || [];
+  order.attribution=storedAttribution(order.events.find(e=>e.event_type==='marketing_attribution')?.note);
   await ensureNotificationSchema(db);
   const notifications = await db.prepare("SELECT id, status, attempts, last_error FROM notification_outbox WHERE order_id=? AND status!='sent' ORDER BY id").bind(id).all();
   order.notifications = notifications.results || [];
@@ -1398,6 +1429,7 @@ function rowToOrder(row) {
   if(row.shipped_at && ['pending','ready'].includes(operations.fulfillment)) operations.fulfillment='shipped';
   return {
     operations, securityFlagged:Boolean(row.security_flagged),
+    attribution:storedAttribution(row.marketing_attribution),
     id: row.id,
     submissionId: row.submission_id,
     createdAt: row.created_at,

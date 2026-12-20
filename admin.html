@@ -6,7 +6,7 @@
   <title>Administracija | Adriatic Trade</title>
   <meta name="robots" content="noindex,nofollow,noarchive">
   <link rel="icon" href="/assets/img/favicon.png">
-  <link rel="stylesheet" href="/assets/css/style.css?v=3.8.2">
+  <link rel="stylesheet" href="/assets/css/style.css?v=3.19.2">
   <link rel="stylesheet" href="/assets/css/admin.css?v=1.7.0">
 </head>
 <body class="admin-body">
@@ -107,6 +107,7 @@
         <div class="field"><label for="date-from">Od datuma</label><input id="date-from" type="date" data-date-from></div>
         <div class="field"><label for="date-to">Do datuma</label><input id="date-to" type="date" data-date-to></div>
         <div class="field"><label for="ops-filter">Operativni filter</label><select id="ops-filter" data-ops-filter><option value="">Sve</option><option value="risk">Za proveru</option><option value="unpaid">Nenaplaćene</option><option value="ready">Spremne za slanje</option><option value="delivered">Isporučene</option><option value="returned">Vraćene</option><option value="failed">Neuspešna isporuka</option></select></div>
+        <div class="field"><label for="source-filter">Izvor porudžbine</label><select id="source-filter" data-source-filter><option value="">Svi izvori</option><option value="instagram_paid">Instagram reklama</option><option value="instagram_organic">Instagram organski</option><option value="instagram_unmarked">Instagram (neoznačeno)</option><option value="facebook_paid">Facebook reklama</option><option value="facebook_organic">Facebook organski</option><option value="facebook_unmarked">Facebook (neoznačeno)</option><option value="google_paid">Google reklama</option><option value="google_organic">Google organski</option><option value="google_unmarked">Google (neoznačeno)</option><option value="meta_unmarked">Meta (neoznačeno)</option><option value="other">Drugi izvor</option><option value="direct_unmarked">Direktno / bez oznake</option><option value="unknown">Nepoznat izvor</option></select></div>
         <button class="btn btn-secondary" type="button" data-export>Izvoz prikazanih (CSV)</button>
         <button class="btn btn-secondary" type="button" data-admin-refresh>Osveži</button>
       </div>
@@ -114,6 +115,7 @@
       <section class="admin-box"><h2>Traži akciju</h2><div class="admin-action-row" data-attention-cards></div><p>Brojači obuhvataju sve porudžbine. Kartica otvara odgovarajuću listu.</p></section>
       <section class="admin-box"><h2>Izvoz za kurira</h2><p>Samo potvrđene porudžbine označene kao „Spremna za slanje“. Izvoz obuhvata sve neizvezene porudžbine, nezavisno od filtera. Ne menja status u „Poslata“.</p><button class="btn btn-primary" type="button" data-courier-export>Izvezi samo neizvezene</button><h3>Prethodni izvozni paketi</h3><div data-export-batches></div><p>Opšti CSV u traci iznad služi za pregled; ne označava porudžbine kao izvezene. Ovaj CSV je opšti format za dostavu; format za uvoz kod konkretnog kurira usklađuje se naknadno.</p></section>
       <div class="admin-box" data-sales-summary></div>
+      <section class="admin-box"><h2>Izvori porudžbina</h2><p>Pregled obuhvata samo prikazane porudžbine, prema filterima i limitu do 100. Neoznačena Instagram poseta nije dokaz plaćene reklame.</p><div data-marketing-summary aria-live="polite"></div></section>
       <div class="admin-alert hidden" data-admin-alert></div>
 
       <div class="admin-layout">
@@ -137,6 +139,6 @@
   <script src="/assets/js/admin-availability.js?v=1.0.0"></script>
   <script src="/assets/js/admin-stock.js?v=1.1.1"></script>
   <script src="/assets/js/admin-probe.js?v=1.0.0"></script>
-  <script src="/assets/js/admin.js?v=4.15.7-2"></script>
+  <script src="/assets/js/admin.js?v=4.15.8"></script>
 </body>
 </html>
