@@ -135,4 +135,4 @@ try{
   }finally{await browser.close();}
  }
 }finally{await new Promise(resolve=>server.close(resolve));}
-assert.equal(results.length,3);
+assert.deepEqual(results,['ips-offline-desktop','bank-transfer-mobile','ips-at-handover-mobile','pickup-sombor-mobile']);
