@@ -62,14 +62,27 @@ export function courierHandoverHtml(order,{origin,lockerAddress,grossKg='',parce
   if (gross!==null&&(!Number.isFinite(gross)||gross<=0||gross>999||Math.abs(gross*1000-Math.round(gross*1000))>0.000001)) throw new Error('Unesite važeću ukupnu masu u kg (do tri decimale).');
   if (gross!==null&&net!==null&&Math.round(gross*1000)<net) throw new Error('Izmerena masa paketa ne može biti manja od neto mase robe.');
 
+  const longContent=[origin,address,customer.firstName,customer.lastName,customer.phone,delivery.city,delivery.note,courier,trackingNumber].reduce((n,v)=>n+text(v).length,0)>430;
   const cell=(label,value)=>`<div class="entry"><span class="label">${esc(label)}</span><span class="value">${esc(value)}</span></div>`;
   return `<!doctype html><html lang="sr-Latn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Podaci za kurirsku službu – ${esc(order.id)}</title><style>
-@page{size:A4 portrait;margin:12mm}
+@page{size:A4 portrait;margin:10mm}
 *{box-sizing:border-box}
 body{font:11pt/1.35 Arial,sans-serif;color:#192c36;background:white;margin:0;overflow-wrap:anywhere}
 main{max-width:186mm;margin:0 auto;padding:4mm}
-@media print{main{max-width:none;padding:0}body{margin:0;font-size:10pt;line-height:1.25}section{padding:2.5mm;margin-bottom:2.5mm}.entry{padding:1mm 0}}
+@media print{main{max-width:none;padding:0}body{margin:0;font-size:10pt;line-height:1.25}section{padding:2.5mm;margin-bottom:2.5mm}.entry{padding:1mm 0}
+main.compact{font-size:9pt;line-height:1.18}
+main.compact header{padding-bottom:1.5mm;margin-bottom:2mm}
+main.compact h1{font-size:16pt;margin:0}
+main.compact h2{font-size:10pt;margin:0 0 1mm}
+main.compact p{margin:.5mm 0}
+main.compact section{padding:1.7mm;margin-bottom:1.5mm}
+main.compact .columns{gap:3mm}
+main.compact .entry{padding:.4mm 0}
+main.compact .label{flex-basis:34%}
+main.compact .cod{font-size:16pt;margin:1mm 0}
+main.compact footer{font-size:8pt;margin-top:1mm}
+}
 header{border-bottom:2px solid #193741;padding-bottom:3mm;margin-bottom:4mm}
 h1{font-size:19pt;margin:0 0 1mm}h2{font-size:11pt;text-transform:uppercase;letter-spacing:.04em;margin:0 0 2mm;color:#334a55}
 p{margin:1mm 0}
@@ -81,7 +94,7 @@ section{border:1px solid #b7c3c8;padding:3mm;margin:0 0 3mm;break-inside:avoid}
 .cod{font-size:20pt;color:#172e36;font-weight:bold;margin:2mm 0}
 footer{margin-top:2mm;color:#41535a;font-size:9pt}
 @media screen and (max-width:600px){.columns{grid-template-columns:1fr}}
-</style></head><body><main>
+</style></head><body><main${longContent?' class="compact"':''}>
 <header><h1>Podaci za kurirsku službu</h1><p><strong>Porudžbina: ${esc(order.id)}</strong> &nbsp; · &nbsp; Datum pripreme: ${esc(date.format(new Date()))}</p></header>
 <div class="columns">
 <section><h2>Pošiljalac</h2><p><strong>${esc(sender.name)}</strong></p><p>${esc(sender.identifiers)}</p><p>Sedište: ${esc(sender.address)}</p><p><strong>Preuzimanje:</strong> ${esc(origin)}</p><p>Telefon: ${esc(sender.phone)}</p><p>${esc(sender.email)}</p></section>
