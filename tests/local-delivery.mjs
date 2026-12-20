@@ -14,6 +14,56 @@ regression('approval uses IPS, free shipping, identical transfer/QR fields and u
   const fields=h.state.qrRequests[0];assert.equal(fields.RO,b.model+b.reference);assert.equal(fields.S,b.purpose);assert.equal(fields.SF,b.paymentCode);assert.equal(fields.I,'RSD598,00');
   assert.equal((await h.get(id)).operations.paymentStatus,'unpaid');
 });
+regression('Sombor pickup is explicit, preserves address, removes shipping and stays outside courier shipment and export',async()=>{
+  const h=harness(),id=await h.add(undefined,{local:false});
+  h.ctx.env.WEBSHOP_ADVANCE_DISABLED='yes';
+  h.sql.prepare("UPDATE orders SET city=?,postal_code=?,address=? WHERE id=?").run('Sombor','25000','Test adresa 12',id);
+  const original=await h.get(id);
+  assert.equal((await h.call(id,'local-delivery',{})).status,409);
+  assert.equal((await h.call(id,'local-delivery',{mode:'automatic'})).status,400);
+  assert.deepEqual(await h.get(id),original);
+  assert.equal((await h.call(id,'local-delivery',{mode:'pickup'})).status,200);
+  const approved=await h.get(id);
+  assert.deepEqual(approved.delivery,original.delivery);
+  assert.deepEqual(approved.items,original.items);
+  assert.equal(approved.shipping,0);assert.equal(approved.total,598);assert.equal(approved.payment,'Lična dostava — IPS pri preuzimanju');
+  assert.equal(approved.operations.paymentStatus,'unpaid');
+  assert.ok(approved.events.some(e=>e.event_type==='local_pickup_approved'));
+  assert.equal(h.state.emails.length,0);
+  assert.equal((await h.call(id,'local-delivery',{mode:'pickup'})).status,409);
+  assert.equal((await h.call(id,'local-payment',{method:'bank_transfer'})).status,409);
+  assert.equal((await h.call(id,'confirm',{})).status,200);
+  assert.match(h.state.emails[0].html,/Lično preuzimanje u Novom Sadu/);
+  assert.doesNotMatch(h.state.emails[0].html,/Sombor|Test adresa 12|Paketomat/);
+  assert.equal((await h.call(id,'ship',new FormData())).status,409);
+  assert.equal((await h.operations(id,{fulfillment:'ready'})).status,200);
+  const headers={Origin:'https://adriatictrade.rs',Authorization:'Bearer synthetic-admin-token-for-tests-only'};
+  const count=await(await h.ctx.run(new Request('https://test/admin/attention',{headers}))).json();assert.equal(count.counts.exportReady,0);
+  const list=await(await h.ctx.run(new Request('https://test/admin/orders?attention=export',{headers}))).json();assert.equal(list.orders.length,0);
+  const exported=await(await h.ctx.run(new Request('https://test/admin/courier-exports',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({requestId:'11111111-1111-4111-8111-111111111111'})}))).json();assert.equal(exported.batch.order_count,0);
+  assert.equal((await h.call(id,'local-schedule',{...schedule,location:'Dogovoreno mesto, Novi Sad'})).status,200);
+  assert.match(h.state.emails.at(-1).html,/Dogovoreno mesto, Novi Sad/);
+  assert.equal((await h.delivered(id,{})).status,409);
+  assert.equal((await h.delivered(id,proof)).status,200);
+  const done=await h.get(id);assert.deepEqual(done.delivery,original.delivery);assert.equal(done.operations.paymentStatus,'paid');assert.equal(done.total,598);
+});
+regression('pickup cannot change confirmed, paid or concurrently paid orders; original locker data is kept',async()=>{
+  for(const options of [{status:'confirmed'},{operations:{paymentStatus:'paid'}}]){
+    const h=harness(),id=await h.add(undefined,{local:false,...options});
+    const before=await h.get(id);assert.equal((await h.call(id,'local-delivery',{mode:'pickup'})).status,409);assert.deepEqual(await h.get(id),before);
+  }
+  const paid=harness(),paidId=await paid.add(undefined,{local:false});
+  paid.state.onCommit=()=>paid.sql.prepare('UPDATE order_operations SET revision=revision+1,data_json=? WHERE order_id=?').run(JSON.stringify({paymentStatus:'paid'}),paidId);
+  assert.equal((await paid.call(paidId,'local-delivery',{mode:'pickup'})).status,409);
+  const after=await paid.get(paidId);assert.equal(after.shipping,420);assert.equal(after.payment,'Pouzećem');assert.ok(!after.events.some(e=>e.event_type==='local_pickup_approved'));
+  const h=harness(),id=await h.add(undefined,{local:false});
+  h.sql.prepare("UPDATE orders SET delivery_method='Paketomat',city='Sombor',postal_code='25000',address=NULL WHERE id=?").run(id);
+  const before=await h.get(id);
+  assert.equal((await h.call(id,'local-delivery',{mode:'pickup'})).status,200);
+  assert.deepEqual((await h.get(id)).delivery,before.delivery);
+  assert.equal((await h.call(id,'confirm',{})).status,200);
+  assert.match(h.state.emails[0].html,/Lično preuzimanje u Novom Sadu/);assert.doesNotMatch(h.state.emails[0].html,/Paketomat/);
+});
 regression('cash and unrecognized methods are rejected with no payment/history changes',async()=>{
   const h=harness(),id=await h.add(),before=await h.get(id);
   for(const method of ['cash','Cash','card','',null,{}]) assert.equal((await h.call(id,'local-payment',{method})).status,400);

@@ -159,6 +159,18 @@ test('local IPS prepares a draft without overlapping Minimax directory reads',as
   assert.equal(h.state.emails[0].attachments.length,2);
 });
 
+test('Sombor pickup creates exactly one unissued Minimax draft, without delivery line and with bank payment',async()=>{
+  const h=scenario();await h.add(orderId,{local:false});
+  h.sql.prepare("UPDATE orders SET city='Sombor',postal_code='25000',address='Test 12' WHERE id=?").run(orderId);
+  assert.equal((await h.call(orderId,'local-delivery',{mode:'pickup'})).status,200);
+  assert.equal((await h.confirm()).status,200);await h.flush();
+  assert.equal(h.job().status,'verified');assert.equal(h.countPosts(),1);
+  assert.equal(h.external.payload.Status,'O');assert.deepEqual(h.external.payload.IssuedInvoiceRows.map(r=>r.ItemCode),['10306']);
+  assert.equal(h.external.payload.IssuedInvoicePaymentMethods[0].PaymentMethod.ID,622053);
+  assert.equal(h.external.payload.IssuedInvoicePaymentMethods[0].Amount,598);
+  assert.equal((await h.confirm()).status,200);await h.flush();assert.equal(h.countPosts(),1);
+  assert.equal((await h.get(orderId)).delivery.city,'Sombor');assert.equal((await h.get(orderId)).operations.paymentStatus,'unpaid');
+});
 test('a sale awaiting prepayment must be switched before confirmation; an existing confirmed advance stays in its historical flow',async()=>{
   const h=scenario();
   await h.add(orderId,{payment:bank});

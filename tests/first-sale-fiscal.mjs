@@ -97,10 +97,11 @@ test('local paid delivery uses the same fiscal gate and keeps payment checks',as
   const h=await firstSaleHarness(true);await record(h,await fiscalForm(h));assert.equal((await h.delivered(h.id,{})).status,409);assert.equal((await h.delivered(h.id,proof)).status,200);
   assert.equal((await h.get(h.id)).operations.paymentStatus,'paid');
 });
-test('IPS at handover keeps payment instructions private until delivery and requires one saved sale',async()=>{
+for(const pickup of [false,true])test('IPS at handover keeps payment instructions private until delivery and requires one saved sale'+(pickup?' — Sombor pickup':''),async()=>{
   const h=harness();h.ctx.env.FIRST_SALE_MODE='manual-minimax';
   h.id=await h.add(undefined,{local:false});
-  assert.equal((await h.call(h.id,'local-delivery',{})).status,200);
+  if(pickup){h.ctx.env.WEBSHOP_ADVANCE_DISABLED='yes';h.sql.prepare("UPDATE orders SET city='Sombor',postal_code='25000',address='Test 12' WHERE id=?").run(h.id);}
+  assert.equal((await h.call(h.id,'local-delivery',pickup?{mode:'pickup'}:{})).status,200);
   assert.equal((await h.call(h.id,'local-payment',{method:'ips_at_handover'})).status,200);
   const selected=await h.get(h.id);
   assert.equal(selected.payment,'Lična dostava — IPS pri preuzimanju');

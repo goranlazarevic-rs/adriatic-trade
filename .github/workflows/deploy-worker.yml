@@ -353,7 +353,7 @@ jobs:
           APPROVED_SHA: ${{ inputs.approved_sha }}
         run: bash scripts/check-worker-release.sh
 
-      - name: Deploy Worker v4.15.6
+      - name: Deploy Worker v4.15.7
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -364,9 +364,9 @@ jobs:
           for ATTEMPT in 1 2 3 4 5 6; do
             RESPONSE=$(curl --fail-with-body --silent --show-error \
               -H 'Cache-Control: no-cache' \
-              "https://adriatic-trade-orders.lakifinance.workers.dev/?deploy=4.15.6-$ATTEMPT")
+              "https://adriatic-trade-orders.lakifinance.workers.dev/?deploy=4.15.7-$ATTEMPT")
             printf '%s\n' "$RESPONSE"
-            if printf '%s' "$RESPONSE" | jq -e '.ok == true and .version == "4.15.6" and .firstSaleFiscal == true and .webshopAdvanceDisabled == true and (.minimaxAutoDrafts | type) == "boolean" and .database == true and .receipts == true and .security == true and .inquiries == true'; then
+            if printf '%s' "$RESPONSE" | jq -e '.ok == true and .version == "4.15.7" and .firstSaleFiscal == true and .webshopAdvanceDisabled == true and (.minimaxAutoDrafts | type) == "boolean" and .database == true and .receipts == true and .security == true and .inquiries == true'; then
               exit 0
             fi
             sleep 5
