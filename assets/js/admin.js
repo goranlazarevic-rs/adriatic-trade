@@ -175,6 +175,7 @@
     const pickupEligible=o.status==='new'&&['Dostava na adresu','Paketomat'].includes(o.delivery.method)&&o.shipping>0&&o.operations.paymentStatus==='unpaid'&&!o.fiscalControl?.sale;
     const localDeliveryEligible=pickupEligible&&o.delivery.method==='Dostava na adresu'&&String(o.delivery.city||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase()==='novi sad'&&o.shipping>0;
     const localApproved=pickupApproved||(o.events||[]).some(e=>e.event_type==='local_delivery_approved');
+    const courierPrintEligible=o.status==='confirmed'&&!localApproved&&o.courier!=='Lična dostava'&&o.payment==='Pouzećem'&&['Dostava na adresu','Paketomat'].includes(o.delivery.method)&&['unpaid','paid'].includes(o.operations.paymentStatus)&&!['returned','failed','delivered','shipped'].includes(o.operations.fulfillment);
     const ipsAtHandover=o.payment===LOCAL_IPS_AT_HANDOVER;
     const ipsPayment=LOCAL_IPS_PAYMENTS.includes(o.payment);
     const bankPayment=o.payment===LOCAL_BANK_PAYMENT;
@@ -229,7 +230,10 @@
         <div class="admin-ship-form">
           <label class="field wide">Mesto otpreme <input type="text" value="${esc(DISPATCH_ORIGIN)}" maxlength="160" data-dispatch-origin></label>
           ${!pickupApproved&&o.delivery.method==='Paketomat'&&!o.delivery.address?`<label class="field wide">Lokacija paketomata <input type="text" maxlength="160" data-dispatch-locker></label>`:''}
-          <div class="wide"><button class="btn btn-secondary" type="button" data-dispatch-note>Štampaj otpremnicu</button></div>
+          ${courierPrintEligible?`<label class="field">Izmerena masa sa ambalažom (kg) <input type="number" min="0.001" max="999" step="0.001" inputmode="decimal" data-courier-gross placeholder="Izmeriti ili ostaviti prazno"></label>
+          <label class="field">Broj paketa <input type="number" min="1" max="99" step="1" value="1" data-courier-parcels></label>`:''}
+          <div class="wide admin-action-row"><button class="btn btn-secondary" type="button" data-dispatch-note>Štampaj otpremnicu</button>${courierPrintEligible?'<button class="btn btn-secondary" type="button" data-courier-handover>Štampaj podatke za kurirsku službu</button>':''}</div>
+          ${courierPrintEligible?'<p class="wide">Podaci za kurira mogu se štampati pre izdavanja računa. Štampa ne menja status porudžbine i ne prijavljuje pošiljku.</p>':''}
         </div>
       </section>
       ${o.minimax?.enabled?'<section class="admin-box" data-minimax-panel aria-live="polite"><h3>Minimax · probni nacrt</h3><p>Učitavanje pregleda…</p></section>':''}
@@ -259,6 +263,7 @@
     detail.querySelector('[data-email-retry]')?.addEventListener('click',async()=>{setBusy(detail,true);try{const data=await api('/admin/orders/'+encodeURIComponent(o.id)+'/email-retry',{method:'POST'});renderDetail(data.order);notify(data.warning||'Obaveštenja su predata email servisu.',data.emailPending?'':'success')}catch(err){notify(err.message)}finally{setBusy(detail,false)}});
     detail.querySelector('[data-print-label]')?.addEventListener('click',()=>printLabel(o));
     detail.querySelector('[data-dispatch-note]')?.addEventListener('click',event=>printDispatchNote(o,event.currentTarget));
+    detail.querySelector('[data-courier-handover]')?.addEventListener('click',event=>printCourierHandover(o,event.currentTarget));
     detail.querySelector('[data-confirm]')?.addEventListener('click',()=>confirmOrder(o.id));
     detail.querySelector('[data-local-delivery]')?.addEventListener('click',()=>approveLocalDelivery(o.id));
     detail.querySelector('[data-local-pickup]')?.addEventListener('click',()=>approveLocalDelivery(o.id,'pickup'));
@@ -632,11 +637,43 @@
     }
   }
 
+  async function printCourierHandover(order,button){
+    const gross=detail.querySelector('[data-courier-gross]');
+    const parcels=detail.querySelector('[data-courier-parcels]');
+    if(!gross.reportValidity()||!parcels.reportValidity())return;
+    const options={
+      origin:detail.querySelector('[data-dispatch-origin]').value.trim(),
+      lockerAddress:detail.querySelector('[data-dispatch-locker]')?.value.trim(),
+      grossKg:gross.value,
+      parcels:parcels.value,
+      courier:detail.querySelector('[data-ship-form] [name="courier"]')?.value.trim(),
+      trackingNumber:detail.querySelector('[data-ship-form] [name="trackingNumber"]')?.value.trim(),
+    };
+    const preview=window.open('about:blank','_blank');
+    if(!preview){notify('Dozvolite otvaranje prozora za štampu.');return;}
+    preview.opener=null;
+    preview.document.title='Podaci za kurirsku službu';
+    preview.document.body.textContent='Priprema podataka za kurirsku službu…';
+    button.disabled=true;
+    try{
+      const {courierHandoverHtml}=await import('/assets/js/admin-courier-handover.js?v=1');
+      const html=courierHandoverHtml(order,options);
+      if(preview.closed)return;
+      preview.document.open();
+      preview.document.write(html);
+      preview.document.close();
+      preview.focus();
+      preview.print();
+    }catch(error){
+      preview.close();notify(error.message||'Podatke za kurira nije moguće pripremiti.');
+    }finally{button.disabled=false;}
+  }
+
   function printLabel(o){
     if(['rejected','cancelled'].includes(o.status) || o.operations.fulfillment==='returned') {notify('Ova porudžbina nije za isporuku.');return;}
     const w=window.open('','_blank');if(!w){notify('Dozvolite otvaranje prozora za štampu.');return;}
     const size=detail.querySelector('[data-label-size]').value.split('x');
-    w.document.write(`<!doctype html><html lang="sr"><head><title>Nalepnica ${esc(o.id)}</title><style>@page{size:${size[0]}mm ${size[1]}mm;margin:5mm}body{font:14px Arial;color:#000;overflow-wrap:anywhere}h2{font-size:20px}p{margin:10px 0}</style></head><body><strong>ADRIATIC TRADE d.o.o.</strong><p>Cvetna 6, 21208 Sremska Kamenica<br>+381 65 216 9764</p><hr><h2>${esc(o.customer.firstName+' '+o.customer.lastName)}</h2><p>${esc(o.delivery.address)}<br>${esc(o.delivery.postalCode+' '+o.delivery.city)}<br>${esc(o.customer.phone)}</p><p>${esc(o.delivery.method)}</p><hr><p>Porudžbina: ${esc(o.id)}<br>${o.trackingNumber?'Pošiljka: '+esc(o.trackingNumber)+'<br>':''}Pouzeće: ${esc(money(cashOnDeliveryAmount(o)))}</p><small>Adresna nalepnica — nije kurirski dokument.</small></body></html>`);
+    w.document.write(`<!doctype html><html lang="sr"><head><title>Nalepnica ${esc(o.id)}</title><style>@page{size:${size[0]}mm ${size[1]}mm;margin:5mm}body{font:14px Arial;color:#000;overflow-wrap:anywhere}h2{font-size:20px}p{margin:10px 0}</style></head><body><strong>ADRIATIC TRADE d.o.o.</strong><p>Cvetna 6, 21208 Sremska Kamenica<br>+381 69 444 2121</p><hr><h2>${esc(o.customer.firstName+' '+o.customer.lastName)}</h2><p>${esc(o.delivery.address)}<br>${esc(o.delivery.postalCode+' '+o.delivery.city)}<br>${esc(o.customer.phone)}</p><p>${esc(o.delivery.method)}</p><hr><p>Porudžbina: ${esc(o.id)}<br>${o.trackingNumber?'Pošiljka: '+esc(o.trackingNumber)+'<br>':''}Pouzeće: ${esc(money(cashOnDeliveryAmount(o)))}</p><small>Adresna nalepnica — nije kurirski dokument.</small></body></html>`);
     w.document.close();w.focus();w.print();
   }
   function exportOrders(){
