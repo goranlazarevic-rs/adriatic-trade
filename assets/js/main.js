@@ -28,8 +28,8 @@ function deleteAnalyticsCookies(){
  names.forEach(name=>{document.cookie=`${name}=; Max-Age=0; path=/; SameSite=Lax`;document.cookie=`${name}=; Max-Age=0; path=/; domain=.${location.hostname}; SameSite=Lax`});
 }
 function loadGoogleAnalytics(){
- if(!GA_ENABLED||gaLoaded||getAnalyticsConsent()!=='granted')return;
- window[`ga-disable-${GA_MEASUREMENT_ID}`]=false;
+ if(!GA_ENABLED||getAnalyticsConsent()!=='granted')return;
+ window[`ga-disable-${GA_MEASUREMENT_ID}`]=false;if(gaLoaded)return;
  window.dataLayer=window.dataLayer||[];
  window.gtag=window.gtag||function(){window.dataLayer.push(arguments)};
  window.gtag('js',new Date());
@@ -43,17 +43,152 @@ function gaItem(sku,qty=1){const p=PRODUCTS[sku];if(!p)return null;return {item_
 function gaItemsFromCart(c){return Object.entries(c).map(([sku,qty])=>gaItem(sku,qty)).filter(Boolean)}
 function gaCartValue(c){return cartTotal(c)}
 function sessionOnce(key){try{if(sessionStorage.getItem(key)==='1')return false;sessionStorage.setItem(key,'1');return true}catch(e){return true}}
-function analyticsConsentHtml(){return `<div class="analytics-consent" role="dialog" aria-label="Podešavanje analitičkih kolačića"><div class="analytics-consent-copy"><b>Analitika sajta</b><p>Uz vašu saglasnost koristimo Google Analytics da razumemo posećenost i kupovni tok. Ne šaljemo ime, email, telefon ni adresu.</p><a href="/politika-privatnosti.html">Saznajte više</a></div><div class="analytics-consent-actions"><button type="button" class="btn btn-secondary btn-small" data-analytics-decline>Samo neophodni</button><button type="button" class="btn btn-primary btn-small" data-analytics-accept>Prihvati analitiku</button></div></div>`}
+// Marketing measurement is optional and independent of GA4 and checkout.
+const META_PIXEL_ID=String(AT_ANALYTICS.metaPixelId||'').trim();
+const META_ENABLED=AT_ANALYTICS.metaEnabled===true&&/^\d{8,25}$/.test(META_PIXEL_ID);
+// Require a fresh choice when a previously inactive Pixel becomes active.
+const MARKETING_CONSENT_KEY=META_ENABLED?'at_marketing_meta_consent_v1:'+META_PIXEL_ID:'at_marketing_consent_v1';
+const ATTRIBUTION_KEY='at_order_attribution_v1';
+const ATTRIBUTION_TTL=30*60*1000;
+const META_PENDING_KEY='at_meta_pending_purchase_v1';
+const SOURCE_CODES=new Set(['instagram_paid','instagram_organic','instagram_unmarked','facebook_paid','facebook_organic','facebook_unmarked','google_paid','google_organic','google_unmarked','meta_unmarked','other','direct_unmarked']);
+function getMarketingConsent(){try{return localStorage.getItem(MARKETING_CONSENT_KEY)||''}catch{return ''}}
+function setMarketingConsent(value){try{localStorage.setItem(MARKETING_CONSENT_KEY,value)}catch{}}
+function marketingSlug(v){return typeof v==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(v)?v.toLowerCase():''}
+function marketingLanding(search,referrer,currentHost){
+ const p=new URLSearchParams(search),utm=marketingSlug(p.get('utm_source')),medium=marketingSlug(p.get('utm_medium'));
+ const campaign=marketingSlug(p.get('utm_campaign'));
+ let host='';try{host=new URL(referrer).hostname.toLowerCase()}catch{}
+ const matches=(domain)=>host===domain||host.endsWith('.'+domain);
+ const internal=host===currentHost||matches('adriatictrade.rs');
+ const platform=['instagram','ig','insta'].includes(utm)?'instagram':['facebook','fb'].includes(utm)?'facebook':utm==='google'?'google':'';
+ const paid=['paid_social','paid','cpc','ppc','social_paid','paidsearch'].includes(medium);
+ const organic=['organic','organic_social','social','organic_search'].includes(medium);
+ let source='';
+ if(platform)source=platform+(paid?'_paid':organic?'_organic':'_unmarked');
+ else if(utm)source='other';
+ else if(matches('instagram.com'))source='instagram_unmarked';
+ else if(matches('facebook.com')||matches('fb.com'))source='facebook_unmarked';
+ else if(['google.com','google.rs','google.co.uk','google.de'].some(matches))source='google_unmarked';
+ else if(p.has('fbclid'))source='meta_unmarked';
+ else if(host&&!internal)source='other';
+ else if(!host)source='direct_unmarked';
+ // Internal navigation must not overwrite the most recent entry.
+ return SOURCE_CODES.has(source)?{source,campaign:utm?campaign:''}:null;
+}
+function clearMarketingStorage(){
+ try{sessionStorage.removeItem(ATTRIBUTION_KEY);sessionStorage.removeItem(META_PENDING_KEY)}catch{}
+}
+function readMarketingAttribution(){
+ if(getMarketingConsent()!=='granted')return null;
+ try{
+  const a=JSON.parse(sessionStorage.getItem(ATTRIBUTION_KEY)||'null');
+  if(!a||!SOURCE_CODES.has(a.source)||!Number.isFinite(a.at)||a.at>Date.now()||Date.now()-a.at>ATTRIBUTION_TTL){sessionStorage.removeItem(ATTRIBUTION_KEY);return null;}
+  return {source:a.source,campaign:marketingSlug(a.campaign),consent:true};
+ }catch{return null}
+}
+function captureMarketingAttribution(){
+ if(getMarketingConsent()!=='granted')return;
+ try{
+  const entry=marketingLanding(location.search,document.referrer,location.hostname);
+  if(entry&&(entry.source!=='direct_unmarked'||!readMarketingAttribution())){
+   sessionStorage.setItem(ATTRIBUTION_KEY,JSON.stringify({...entry,at:Date.now()}));
+  }
+ }catch{}
+}
+let metaStarted=false,metaAllowed=false,metaPageTracked=false,marketingCaptured=false;
+function metaPageAllowed(){
+ const p=location.pathname;
+ if(!['adriatictrade.rs','www.adriatictrade.rs'].includes(location.hostname))return false;
+ return ['/', '/index.html','/proizvodi.html','/korpa.html','/checkout.html','/hvala.html','/solana-nin.html'].includes(p)||/^\/proizvodi\/[a-z0-9-]+\.html$/.test(p);
+}
+function metaLoad(){
+ if(!META_ENABLED||getMarketingConsent()!=='granted'||!metaPageAllowed())return false;
+ try{
+  if(!metaStarted){
+   if(!window.fbq){
+    const q=function(){q.callMethod?q.callMethod.apply(q,arguments):q.queue.push(arguments)};
+    q.push=q;q.loaded=true;q.version='2.0';q.queue=[];window.fbq=q;window._fbq=q;
+    const script=document.createElement('script');script.async=true;script.src='https://connect.facebook.net/en_US/fbevents.js';document.head.appendChild(script);
+   }
+   window.fbq('consent','grant');metaAllowed=true;
+   window.fbq('set','autoConfig',false,META_PIXEL_ID);
+   window.fbq('init',META_PIXEL_ID);
+   metaStarted=true;
+  }else if(!metaAllowed){window.fbq('consent','grant');metaAllowed=true;}
+  return true;
+ }catch{return false}
+}
+function metaEvent(name,params={},eventId){
+ try{
+  if(!metaLoad())return false;
+  if(eventId)window.fbq('trackSingle',META_PIXEL_ID,name,params,{eventID:eventId});
+  else window.fbq('trackSingle',META_PIXEL_ID,name,params);
+  return true;
+ }catch{return false}
+}
+function revokeMarketing(){
+ clearMarketingStorage();
+ try{
+  if(metaStarted&&window.fbq)window.fbq('consent','revoke');metaAllowed=false;
+  for(const name of ['_fbp','_fbc']){
+   document.cookie=name+'=; Max-Age=0; path=/; SameSite=Lax';
+   document.cookie=name+'=; Max-Age=0; path=/; domain=.'+location.hostname+'; SameSite=Lax';
+  }
+ }catch{}
+}
+function metaCommerceItems(entries){return entries.map(([id,quantity])=>({id,quantity})).filter(x=>Object.hasOwn(PRODUCTS,x.id)&&Number.isInteger(x.quantity)&&x.quantity>0)}
+function metaCommerceParams(entries,value){const contents=metaCommerceItems(entries);return {currency:'RSD',value,content_type:'product',content_ids:contents.map(x=>x.id),contents}}
+function trackMarketingPage(){
+ if(getMarketingConsent()!=='granted')return;
+ if(!marketingCaptured){captureMarketingAttribution();marketingCaptured=true;}
+ if(!metaPageAllowed())return;
+ if(!metaPageTracked&&metaEvent('PageView')){
+  metaPageTracked=true;
+  const sku=document.body.dataset.productSku;
+  if(sku&&Object.hasOwn(PRODUCTS,sku))metaEvent('ViewContent',metaCommerceParams([[sku,1]],PRODUCTS[sku].price));
+ }
+ trackMetaPurchase();
+}
+function storeMetaPurchase(data,entries){
+ if(!META_ENABLED||getMarketingConsent()!=='granted'||!data.orderId||!Number.isFinite(Number(data.goodsTotal)))return;
+ try{sessionStorage.setItem(META_PENDING_KEY,JSON.stringify({id:data.orderId,value:Number(data.goodsTotal),contents:metaCommerceItems(entries),at:Date.now()}))}catch{}
+}
+function trackMetaPurchase(){
+ if(!META_ENABLED||getMarketingConsent()!=='granted'||location.pathname!=='/hvala.html')return;
+ try{
+  const p=JSON.parse(sessionStorage.getItem(META_PENDING_KEY)||'null');
+  const order=new URLSearchParams(location.search).get('order');
+  if(!p||!p.id||p.id!==order||!Number.isFinite(p.value)||p.value<0||Date.now()-p.at>ATTRIBUTION_TTL)return;
+  const key='at_meta_purchase_sent:'+p.id;
+  if(sessionStorage.getItem(key)==='1'){sessionStorage.removeItem(META_PENDING_KEY);return;}
+  if(metaEvent('Purchase',metaCommerceParams(p.contents.map(x=>[x.id,x.quantity]),p.value),p.id)){
+   sessionStorage.setItem(key,'1');sessionStorage.removeItem(META_PENDING_KEY);
+  }
+ }catch{}
+}
+
+function analyticsConsentHtml(){return `<div class="analytics-consent" role="dialog" aria-label="Podešavanje kolačića"><div class="analytics-consent-copy"><b>Vaš izbor privatnosti</b><p>Neophodne funkcije korpe i poručivanja rade bez dodatnih kolačića. Opcioni izbori:</p>${GA_ENABLED?'<label><input type="checkbox" data-consent-analytics> Analitika sajta (Google Analytics)</label><br>':''}<label><input type="checkbox" data-consent-marketing> Marketing i merenje izvora porudžbina${META_ENABLED?' (uključuje Meta Pixel)':''}</label><p><a href="/politika-privatnosti.html">Politika privatnosti</a> · Izbor možete promeniti u svakom trenutku.</p></div><div class="analytics-consent-actions"><button type="button" class="btn btn-secondary btn-small" data-analytics-decline>Samo neophodni</button><button type="button" class="btn btn-primary btn-small" data-analytics-accept>Sačuvaj izbor</button></div></div>`}
 function showAnalyticsConsent(){
- if(!GA_ENABLED)return;
  let box=document.querySelector('.analytics-consent');if(!box){document.body.insertAdjacentHTML('beforeend',analyticsConsentHtml());box=document.querySelector('.analytics-consent')}
+ const ga=box.querySelector('[data-consent-analytics]'),marketing=box.querySelector('[data-consent-marketing]');
+ if(ga)ga.checked=getAnalyticsConsent()==='granted';
+ marketing.checked=getMarketingConsent()==='granted';
  box.classList.add('is-visible');
- box.querySelector('[data-analytics-accept]').onclick=()=>{setAnalyticsConsent('granted');box.classList.remove('is-visible');loadGoogleAnalytics();trackPageCommerce();trackPendingPurchase()};
- box.querySelector('[data-analytics-decline]').onclick=()=>{setAnalyticsConsent('denied');disableGoogleAnalytics();box.classList.remove('is-visible')};
+ const apply=(analytics,ads)=>{
+  setAnalyticsConsent(analytics?'granted':'denied');setMarketingConsent(ads?'granted':'denied');box.classList.remove('is-visible');
+  if(!ads){revokeMarketing();marketingCaptured=false;}
+  if(analytics){loadGoogleAnalytics();trackPageCommerce();trackPendingPurchase()}else disableGoogleAnalytics();
+  if(ads)trackMarketingPage();
+ };
+ box.querySelector('[data-analytics-accept]').onclick=()=>apply(Boolean(ga?.checked),marketing.checked);
+ box.querySelector('[data-analytics-decline]').onclick=()=>apply(false,false);
 }
 function setupAnalyticsConsent(){
- if(!GA_ENABLED)return;
- const choice=getAnalyticsConsent();if(choice==='granted')loadGoogleAnalytics();else if(choice==='denied')disableGoogleAnalytics();else showAnalyticsConsent();
+ const choice=getAnalyticsConsent(),marketing=getMarketingConsent();
+ if(choice==='granted')loadGoogleAnalytics();else if(choice==='denied')disableGoogleAnalytics();
+ if(marketing!=='granted')clearMarketingStorage();else trackMarketingPage();
+ if((GA_ENABLED&&!choice)||!marketing)showAnalyticsConsent();
  document.querySelectorAll('[data-cookie-settings]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();showAnalyticsConsent()}));
 }
 function trackPageCommerce(){
@@ -64,7 +199,7 @@ function trackPageCommerce(){
  if(path==='/proizvodi.html'&&sessionOnce(`ga_view_item_list:${path}`)){const items=Object.keys(PRODUCTS).map(s=>gaItem(s,1)).filter(Boolean);gaEvent('view_item_list',{item_list_id:'catalog',item_list_name:'Proizvodi',items})}
  if(path==='/korpa.html'){const c=getCart();if(Object.keys(c).length&&sessionOnce(`ga_view_cart:${Date.now()}:${Math.random()}`))gaEvent('view_cart',{currency:GA_CURRENCY,value:gaCartValue(c),items:gaItemsFromCart(c)})}
 }
-function trackAddToCart(sku,qty=1,source='product'){const item=gaItem(sku,qty);if(!item)return;gaEvent('add_to_cart',{currency:GA_CURRENCY,value:item.price*qty,items:[item],at_source:source})}
+function trackAddToCart(sku,qty=1,source='product'){const item=gaItem(sku,qty);if(!item)return;gaEvent('add_to_cart',{currency:GA_CURRENCY,value:item.price*qty,items:[item],at_source:source});metaEvent('AddToCart',metaCommerceParams([[sku,qty]],item.price*qty))}
 function trackRemoveFromCart(sku,qty=1,source='product'){const item=gaItem(sku,qty);if(!item)return;gaEvent('remove_from_cart',{currency:GA_CURRENCY,value:item.price*qty,items:[item],at_source:source})}
 function smartCartUsed(){try{return sessionStorage.getItem('at_smart_cart_used')==='1'}catch(e){return false}}
 function clearSmartCartUsed(){try{sessionStorage.removeItem('at_smart_cart_used')}catch(e){}}
@@ -226,6 +361,7 @@ function renderCheckout(){
  form.classList.remove('hidden');
  const t=cartTotal(c),total=t+shipping;
  if(sessionOnce(`ga_begin_checkout:${cartFingerprint(entries)}`))gaEvent('begin_checkout',{currency:GA_CURRENCY,value:t,shipping,order_total:total,items:gaItemsFromCart(c)});
+ if(META_ENABLED&&getMarketingConsent()==='granted'&&sessionOnce(`meta_checkout:${cartFingerprint(entries)}`))metaEvent('InitiateCheckout',metaCommerceParams(entries,t));
  root.innerHTML=`<div class="checkout-summary"><h3 class="h3">Vaša porudžbina</h3><p class="muted">Broj porudžbine biće dodeljen nakon uspešnog slanja.</p>${entries.map(([sku,q])=>`<div class="order-line"><span>${PRODUCTS[sku].name} × ${q}</span><b>${fmt(PRODUCTS[sku].price*q)}</b></div>`).join('')}<div class="order-line"><span>Dostava</span><b>${fmt(shipping)}</b></div><div class="order-total"><span>Ukupno za plaćanje</span><span>${fmt(total)}</span></div></div>`;
  const address=form.querySelector('[name="Adresa"]'),addressLabel=document.querySelector('[data-address-label]'),addressField=document.querySelector('[data-address-field]'),deliveryRadios=form.querySelectorAll('[name="Nacin isporuke"]'),parcelNote=document.querySelector('[data-parcel-note]');
  function syncDelivery(){const method=form.querySelector('[name="Nacin isporuke"]:checked')?.value||'Dostava na adresu',parcel=method==='Paketomat';if(address){address.required=!parcel;address.placeholder='Ulica i broj';if(parcel)address.value=''}if(addressLabel)addressLabel.textContent='Adresa i broj *';if(addressField)addressField.classList.toggle('hidden',parcel);if(parcelNote)parcelNote.classList.toggle('hidden',!parcel)}
@@ -236,6 +372,7 @@ function renderCheckout(){
    e.preventDefault();if(form.dataset.submitting==='1')return;
    const fingerprint=cartFingerprint(entries),submissionId=getSubmissionId(fingerprint),method=form.querySelector('[name="Nacin isporuke"]:checked')?.value||'Dostava na adresu';
    const payload={submissionId,shippingQuote:shipping,customer:{firstName:form.querySelector('[name="Ime"]').value.trim(),lastName:form.querySelector('[name="Prezime"]').value.trim(),email:form.querySelector('[name="email"]').value.trim(),phone:form.querySelector('[name="Telefon"]').value.trim()},delivery:{method,address:method==='Dostava na adresu'?(address?.value.trim()||''):'',postalCode:form.querySelector('[name="Postanski broj"]').value.trim(),city:form.querySelector('[name="Mesto"]').value.trim(),note:form.querySelector('[name="Napomena"]').value.trim()},items:entries.map(([sku,qty])=>({sku,qty}))};
+   const attribution=readMarketingAttribution();if(attribution)payload.attribution=attribution;
    form.dataset.submitting='1';button.disabled=true;const oldText=button.textContent;button.textContent='Porudžbina se šalje…';setOrderStatus(status,'Šaljemo porudžbinu. Molimo sačekajte…','sending');
    try{
      const response=await fetch(ORDER_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),credentials:'omit'});let data={};try{data=await response.json()}catch(err){}
@@ -244,7 +381,7 @@ function renderCheckout(){
        throw new Error(data.error||'Porudžbina nije potvrđena od servera. Molimo pokušajte ponovo.');
      }
      try{sessionStorage.setItem('at_last_order_id',data.orderId)}catch(e){}
-     storePendingPurchase(data,entries);
+     storePendingPurchase(data,entries);storeMetaPurchase(data,entries);
      localStorage.removeItem('at_cart');clearSubmissionId();setOrderStatus(status,`Porudžbina ${data.orderId} je uspešno primljena.`,'success-message');
      window.location.href=`/hvala.html?order=${encodeURIComponent(data.orderId)}`;
    }catch(err){console.error('Order submit failed',err);setOrderStatus(status,err?.message||'Došlo je do greške. Molimo pokušajte ponovo.','error');form.dataset.submitting='0';button.disabled=false;button.textContent=oldText;}

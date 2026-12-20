@@ -628,3 +628,6 @@ body.solana-video-modal-open{overflow:hidden}
  .solana-video-modal-close{width:40px;height:40px}
 }
 
+
+/* Optional analytics and marketing consents */
+.analytics-consent-copy label{display:inline-flex;align-items:center;gap:.45rem;padding:3px 0;line-height:1.35;font-size:.9rem}.analytics-consent-copy input[type=checkbox]{accent-color:#0e3f67;width:16px;height:16px;flex-shrink:0}.analytics-consent-actions{flex-wrap:wrap}

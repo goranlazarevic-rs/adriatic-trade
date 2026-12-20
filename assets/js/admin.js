@@ -39,6 +39,25 @@
   const money=v=>new Intl.NumberFormat('sr-RS',{maximumFractionDigits:0}).format(Number(v||0))+' RSD';
   const dt=v=>{if(!v)return '—';try{return new Intl.DateTimeFormat('sr-RS',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Belgrade'}).format(new Date(v))}catch{return v}};
   const statusLabel=s=>({new:'Nova',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana'}[s]||s);
+  const attributionLabels={instagram_paid:'Instagram reklama',instagram_organic:'Instagram organski',instagram_unmarked:'Instagram (neoznačeno)',facebook_paid:'Facebook reklama',facebook_organic:'Facebook organski',facebook_unmarked:'Facebook (neoznačeno)',google_paid:'Google reklama',google_organic:'Google organski',google_unmarked:'Google (neoznačeno)',meta_unmarked:'Meta (neoznačeno)',other:'Drugi izvor',direct_unmarked:'Direktno / bez oznake',unknown:'Nepoznat izvor'};
+  const attributionSource=o=>Object.hasOwn(attributionLabels,o?.attribution?.source)?o.attribution.source:'unknown';
+  const attributionLabel=o=>attributionLabels[attributionSource(o)];
+  function renderMarketingSummary(){
+    const root=document.querySelector('[data-marketing-summary]');if(!root)return;
+    const groups=new Map();
+    for(const o of orders){
+      const source=attributionSource(o),campaign=source==='unknown'?'':String(o.attribution?.campaign||'');
+      const key=JSON.stringify([source,campaign]);
+      const v=groups.get(key)||{source,campaign,received:0,active:0,delivered:0,paid:0,returned:0,goods:0,paidGoods:0};
+      v.received++;
+      if(!['rejected','cancelled'].includes(o.status)){v.active++;v.goods+=Number(o.goodsTotal)||0;}
+      if(o.operations?.fulfillment==='delivered')v.delivered++;
+      if(o.operations?.fulfillment==='returned')v.returned++;
+      if(o.operations?.paymentStatus==='paid'){v.paid++;v.paidGoods+=Number(o.goodsTotal)||0;}
+      groups.set(key,v);
+    }
+    root.innerHTML=groups.size?`<div class="admin-stock-table-wrap" role="region" aria-label="Izvori porudžbina" tabindex="0"><table class="admin-stock-table"><thead><tr><th>Izvor / kampanja</th><th>Primljeno</th><th>Aktivno</th><th>Isporučeno</th><th>Naplaćeno</th><th>Vraćeno</th><th>Roba aktivnih</th><th>Roba naplaćenih</th></tr></thead><tbody>${[...groups.values()].map(v=>`<tr><th scope="row">${esc(attributionLabels[v.source])}${v.campaign?`<br><small>${esc(v.campaign)}</small>`:''}</th><td>${v.received}</td><td>${v.active}</td><td>${v.delivered}</td><td>${v.paid}</td><td>${v.returned}</td><td>${esc(money(v.goods))}</td><td>${esc(money(v.paidGoods))}</td></tr>`).join('')}</tbody></table></div>`:'<p>Nema porudžbina za izabrani filter.</p>';
+  }
   const chip=s=>`<span class="status-chip status-${esc(s)}">${esc(statusLabel(s))}</span>`;
 
   async function api(path,options={}){
@@ -125,11 +144,13 @@
   async function loadOrders(selectFirst=false){
     const params=new URLSearchParams();
     if(filter.value)params.set('status',filter.value);
+    const sourceFilter=document.querySelector('[data-source-filter]');if(sourceFilter?.value)params.set('source',sourceFilter.value);
     if(search.value.trim())params.set('q',search.value.trim());
     params.set('limit','100');
     if(attention)params.set('attention',attention);
     for(const key of ['from','to']) {const v=document.querySelector('[data-date-'+key+']').value;if(v)params.set(key,v);}
     list.innerHTML='<div class="admin-empty">Učitavanje...</div>';
+    const marketingSummary=document.querySelector('[data-marketing-summary]');if(marketingSummary)marketingSummary.textContent='Učitavanje…';
     try{
       const data=await api('/admin/orders?'+params.toString());
       const mode=document.querySelector('[data-ops-filter]').value;
@@ -137,11 +158,11 @@
       count.textContent=orders.length+(data.orders?.length===100?' (limit 100; suzite datume)':'');
       const active=orders.filter(o=>!['rejected','cancelled'].includes(o.status));
       document.querySelector('[data-sales-summary]').textContent='Prikazane porudžbine: '+orders.length+' · Aktivne: '+active.length+' · Vrednost robe: '+money(active.reduce((n,o)=>n+o.goodsTotal,0))+' · Naplaćeno (sa dostavom): '+money(orders.filter(o=>o.operations.paymentStatus==='paid').reduce((n,o)=>n+o.total,0));
-      renderList();
+      renderList();renderMarketingSummary();
       await loadOperationsOverview();
       if(selectedId&&!orders.some(o=>o.id===selectedId)){selectedId='';detail.innerHTML='<div class="admin-empty admin-empty-large">Izaberite porudžbinu sa leve strane.</div>'}
       if(selectFirst&&orders[0])await openOrder(orders[0].id);
-    }catch(err){if(token)list.innerHTML=`<div class="admin-empty">${esc(err.message)}</div>`}
+    }catch(err){if(token){list.innerHTML=`<div class="admin-empty">${esc(err.message)}</div>`;if(marketingSummary)marketingSummary.textContent='Pregled nije dostupan.';}}
   }
 
   function renderList(){
@@ -149,6 +170,7 @@
     list.innerHTML=orders.map(o=>`<button type="button" class="admin-order-card ${o.id===selectedId?'active':''}" data-order-id="${esc(o.id)}">
       <div class="admin-order-top"><span class="admin-order-id">${esc(o.id)}</span>${chip(o.status)}</div>
       <div class="admin-order-name">${esc(o.customer.firstName)} ${esc(o.customer.lastName)}</div>
+      <div class="muted" data-attribution-source>${esc(attributionLabel(o))}</div>
       <div class="admin-order-meta"><span>${esc(dt(o.createdAt))}</span><strong>${esc(money(o.total))}</strong></div>
     </button>`).join('');
     list.querySelectorAll('[data-order-id]').forEach(btn=>btn.addEventListener('click',()=>openOrder(btn.dataset.orderId)));
@@ -222,7 +244,7 @@
       ${securityWarning}
       ${(o.notifications||[]).length?`<div class="notice"><b>Slanje emaila nije potvrđeno.</b><p>Izmena porudžbine je sačuvana. ${(o.notifications||[]).some(n=>n.status==='attention')?'Potrebna je provera email servisa; ne ponavljajte izmenu porudžbine.':'Slanje će se automatski ponoviti.'}</p><button class="btn btn-secondary" type="button" data-email-retry>Proveri i ponovi slanje</button></div>`:''}
       <div class="admin-detail-grid"><div class="admin-box"><h3>Kupac</h3><div class="admin-info">${row('Ime',o.customer.firstName+' '+o.customer.lastName)}${rowLink('Email','mailto:'+o.customer.email,o.customer.email)}${rowLink('Telefon','tel:'+o.customer.phone.replace(/\s+/g,''),o.customer.phone)}</div></div>
-      <div class="admin-box"><h3>Isporuka</h3><div class="admin-info">${row('Način',pickupApproved?'Lično preuzimanje u Novom Sadu':o.delivery.method)}${row(pickupApproved?'Izvorna adresa / lokacija kupca':'Adresa',address)}${pickupApproved?row('Mesto preuzimanja',o.operations?.localDelivery?.location||'Dogovoriti u Novom Sadu'):''}${row('Napomena',o.delivery.note||'—')}${row('Plaćanje',o.payment||'Pouzećem')}</div></div></div>
+      <div class="admin-box"><h3>Isporuka</h3><div class="admin-info">${row('Način',pickupApproved?'Lično preuzimanje u Novom Sadu':o.delivery.method)}${row(pickupApproved?'Izvorna adresa / lokacija kupca':'Adresa',address)}${pickupApproved?row('Mesto preuzimanja',o.operations?.localDelivery?.location||'Dogovoriti u Novom Sadu'):''}${row('Napomena',o.delivery.note||'—')}${row('Plaćanje',o.payment||'Pouzećem')}${row('Izvor porudžbine',attributionLabel(o))}${o.attribution?.campaign?row('Kampanja',o.attribution.campaign):''}</div></div></div>
       <div class="admin-items"><div class="admin-item admin-item-head"><div>Proizvod</div><div>Kol.</div><div>Iznos</div></div>${items}</div>
       <div class="admin-totals"><div class="admin-total-row"><span>Vrednost robe</span><strong>${esc(money(o.goodsTotal))}</strong></div><div class="admin-total-row"><span>Dostava</span><strong>${o.shipping===0?'Besplatna':esc(money(o.shipping))}</strong></div><div class="admin-total-row final"><span>Ukupno</span><span>${esc(money(o.total))}</span></div></div>
       <section class="admin-box">
@@ -384,7 +406,7 @@
 
   function row(label,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`}
   function rowLink(label,href,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong><a class="admin-link" href="${esc(href)}">${esc(value)}</a></strong></div>`}
-  function eventTitle(v){return ({created:'Kreirana',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_pickup_approved:'Odobreno lično preuzimanje u Novom Sadu',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
+  function eventTitle(v){return ({created:'Kreirana',marketing_attribution:'Izvor porudžbine',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_pickup_approved:'Odobreno lično preuzimanje u Novom Sadu',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
 
   function lastDecisionNote(o,type){
     const ev=[...(o.events||[])].reverse().find(e=>e.event_type===type);
@@ -532,7 +554,7 @@
   function bankTransferPanel(o){const b=o.bankTransfer;if(!b)return '';return `<div class="admin-box" style="margin-top:14px"><h3>Instrukcije za uplatu na račun</h3><div class="admin-info">${row('Primalac',b.payee)}${row('Račun',b.account)}${row('Iznos',money(b.amount))}${row('Šifra plaćanja',b.paymentCode)}${row('Model',b.model)}${row('Poziv na broj',b.reference)}${row('Svrha',b.purpose)}</div><p>Koristite ove podatke i kada IPS QR nije dostupan. Robu predajemo nakon provere uplate.</p></div>`}
   function cashOnDeliveryAmount(o){return LOCAL_BANK_PAYMENTS.includes(o.payment)||['paid','refunded'].includes(o.operations.paymentStatus)?0:o.total}
   const opsLabels={pending:'Čeka pripremu',ready:'Spremna za slanje',shipped:'Poslata',delivered:'Isporučena',returned:'Vraćena',failed:'Neuspešna isporuka',unpaid:'Nenaplaćena',paid:'Naplaćena',refunded:'Refundirana',approved:'Proverena — prihvatljiva',rejected:'Proverena — odbijena'};
-  function eventNote(e){if(e.event_type!=='operations')return e.note;try{const n=JSON.parse(e.note);return n.actor+' · '+n.reason+' · '+n.changes.map(c=>c.key+': '+(opsLabels[c.before]||c.before||'—')+' → '+(opsLabels[c.after]||c.after||'—')).join('; ')}catch{return e.note}}
+  function eventNote(e){if(e.event_type==='marketing_attribution'){try{const a=JSON.parse(e.note);return attributionLabel({attribution:a})+(a.campaign?' · '+a.campaign:'')}catch{return 'Nepoznat izvor'}}if(e.event_type!=='operations')return e.note;try{const n=JSON.parse(e.note);return n.actor+' · '+n.reason+' · '+n.changes.map(c=>c.key+': '+(opsLabels[c.before]||c.before||'—')+' → '+(opsLabels[c.after]||c.after||'—')).join('; ')}catch{return e.note}}
   async function loadMinimaxPreview(o){
     const panel=detail.querySelector('[data-minimax-panel]');
     if(!panel)return;
@@ -677,13 +699,14 @@
     w.document.close();w.focus();w.print();
   }
   function exportOrders(){
-    const header=['Porudžbina','Datum','Status','Isporuka','Naplata','Ime','Prezime','Telefon','Email','Adresa','Poštanski broj','Mesto','Kurir','Pošiljka','Roba RSD','Dostava RSD','Ukupno RSD','Pouzeće RSD','Datum prenosa','Fiskalni račun'];
+    const header=['Porudžbina','Datum','Status','Isporuka','Naplata','Ime','Prezime','Telefon','Email','Adresa','Poštanski broj','Mesto','Kurir','Pošiljka','Roba RSD','Dostava RSD','Ukupno RSD','Pouzeće RSD','Datum prenosa','Fiskalni račun','Izvor porudžbine','Kampanja'];
     const cell=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';
-    const rows=orders.map(o=>[o.id,o.createdAt,statusLabel(o.status),opsLabels[o.operations.fulfillment],opsLabels[o.operations.paymentStatus],o.customer.firstName,o.customer.lastName,o.customer.phone,o.customer.email,o.delivery.address,o.delivery.postalCode,o.delivery.city,o.courier,o.trackingNumber,o.goodsTotal,o.shipping,o.total,cashOnDeliveryAmount(o),o.operations.remittanceDate,o.operations.fiscalNumber]);
+    const rows=orders.map(o=>[o.id,o.createdAt,statusLabel(o.status),opsLabels[o.operations.fulfillment],opsLabels[o.operations.paymentStatus],o.customer.firstName,o.customer.lastName,o.customer.phone,o.customer.email,o.delivery.address,o.delivery.postalCode,o.delivery.city,o.courier,o.trackingNumber,o.goodsTotal,o.shipping,o.total,cashOnDeliveryAmount(o),o.operations.remittanceDate,o.operations.fiscalNumber,attributionLabel(o),o.attribution?.campaign||'']);
     const url=URL.createObjectURL(new Blob(['\uFEFF'+[header,...rows].map(row=>row.map(cell).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
     const a=document.createElement('a');a.href=url;a.download='porudzbine.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   document.querySelector('[data-export]').addEventListener('click',exportOrders);
+  document.querySelector('[data-source-filter]')?.addEventListener('change',()=>loadOrders());
   for(const selector of ['[data-date-from]','[data-date-to]','[data-ops-filter]'])document.querySelector(selector).addEventListener('change',()=>loadOrders());
 
 
@@ -691,7 +714,7 @@
     const [a,b]=await Promise.all([api('/admin/attention'),api('/admin/courier-exports')]);
     const cards=[['new','Nove',a.counts.newOrders],['prepare','Za pripremu',a.counts.prepare],['export','Spremne za izvoz',a.counts.exportReady],['unpaid','Neuplaćene otkupnine',a.counts.unpaid]];
     document.querySelector('[data-attention-cards]').innerHTML=cards.map(([key,label,n])=>`<button class="btn ${attention===key?'btn-primary':'btn-secondary'}" type="button" data-attention="${key}">${label}: ${n}</button>`).join('')+'<button class="btn btn-secondary" type="button" data-attention="">Sve</button>';
-    document.querySelectorAll('[data-attention]').forEach(btn=>btn.addEventListener('click',()=>{attention=btn.dataset.attention;filter.value='';search.value='';document.querySelector('[data-ops-filter]').value='';for(const key of ['from','to'])document.querySelector('[data-date-'+key+']').value='';loadOrders();}));
+    document.querySelectorAll('[data-attention]').forEach(btn=>btn.addEventListener('click',()=>{attention=btn.dataset.attention;filter.value='';search.value='';const sourceFilter=document.querySelector('[data-source-filter]');if(sourceFilter)sourceFilter.value='';document.querySelector('[data-ops-filter]').value='';for(const key of ['from','to'])document.querySelector('[data-date-'+key+']').value='';loadOrders();}));
     document.querySelector('[data-export-batches]').innerHTML=(b.batches||[]).map(batch=>`<div class="admin-action-row"><span style="flex:1;min-width:180px;overflow-wrap:anywhere">${esc(dt(batch.created_at))} · ${batch.order_count} porudžbina<br>${esc(batch.id)}</span><button class="btn btn-secondary" type="button" data-batch="${esc(batch.id)}">Ponovo preuzmi</button></div>`).join('')||'<p>Nema prethodnih izvoza.</p>';
     document.querySelectorAll('[data-batch]').forEach(btn=>btn.addEventListener('click',()=>downloadBatch(btn.dataset.batch).catch(err=>notify(err.message))));
   }
