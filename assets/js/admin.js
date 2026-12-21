@@ -275,6 +275,7 @@
         if(mode){const update=()=>{const panel=mode.value==='panel';form.querySelector('[data-fiscal-sent-time]').classList.toggle('hidden',panel);form.elements.deliveredAt.required=!panel;form.querySelector('button[type="submit"]').textContent=panel?'Sačuvaj i pošalji fiskalni PDF':'Arhiviraj original i evidentiraj slanje iz Minimax-a';};mode.addEventListener('change',update);update();}
         const reviewToggle=form.querySelector('[data-fiscal-review-toggle]');
         if(reviewToggle){const updateReview=()=>{const fields=form.querySelector('[data-fiscal-review-fields]');fields.disabled=!reviewToggle.checked;fields.classList.toggle('hidden',!reviewToggle.checked);};reviewToggle.addEventListener('change',updateReview);updateReview();}
+        bindFiscalImport(form,o);
         form.addEventListener('submit',e=>saveFiscal(e,o));}
     }
     detail.querySelector('[data-operations]')?.addEventListener('submit',async e=>{
@@ -366,12 +367,13 @@
     const summary=(doc,title,kind)=>doc?`<h4>${title}</h4><div class="admin-info">${row('PFR broj',doc.pfrNumber)}${row('Iznos',money(doc.amount))}${row('Slanje',labels[doc.deliveryStatus]||'Nepotvrđeno')}${row('Primalac',doc.recipient)}${row('Provera na portalu',doc.portalReview?'Ručno evidentirana':'Nije evidentirana (opciono)')}</div><p>Provera autentičnosti je ručna. Panel ne proverava potpis ni odgovor Poreske uprave. Prihvatanje email servisa nije potvrda prijema u inbox.</p>${reviewForm(doc,kind)}`:'';
     const kind=f.sale?'refund':'sale',canRecord=(o.status==='confirmed'||(o.status==='shipped'&&f.sale))&&!f.refund;
     const form=canRecord&&!f.preparationError?`<form class="admin-ship-form" data-fiscal-form data-kind="${kind}">
+       ${kind==='sale'?`<div class="field wide"><div class="admin-action-row">${o.minimaxSaleDraft?.connected&&['queued','sending','created','verified','attention'].includes(o.minimaxSaleDraft.status)?'<button type="button" class="btn btn-secondary" data-fiscal-import>Preuzmi izdati fiskalni PDF iz Minimax-a</button>':''}<button type="button" class="btn btn-secondary" data-fiscal-read>Očitaj priloženi PDF</button><button type="button" class="btn btn-secondary hidden" data-fiscal-preview>Otvori original</button></div><p data-fiscal-import-message role="status" aria-live="polite">Prvo izdajte račun u Minimax-u. Očitavanje ne izdaje, ne arhivira i ne šalje račun.</p></div>`:''}
       <div class="field wide"><label>PFR broj ${kind==='refund'?'pune refundacije':'prodaje'} *</label><input name="pfrNumber" maxlength="40" placeholder="Broj sa izdatog fiskalnog računa" required></div>
-      <div class="field"><label>Vreme izdavanja računa *</label><input name="issuedAt" type="datetime-local" step="1" required></div>
+      <div class="field"><label>Vreme izdavanja računa (Beograd) *</label><input name="issuedAt" type="datetime-local" step="1" required></div>
       <div class="field"><label>Ukupan iznos računa (RSD) *</label><input name="amount" type="number" step="0.01" min="0.01" value="${esc(o.total.toFixed(2))}" required></div>
       <div class="field wide"><label>Email kupca *</label><input name="recipient" type="email" value="${esc(o.customer.email)}" readonly required></div>
       <div class="field wide"><label>Dostavljanje računa *</label><select name="deliveryMode"><option value="panel">Pošalji originalni PDF iz panela</option><option value="minimax">Već je poslat iz Minimax-a</option></select></div>
-      <div class="field wide hidden" data-fiscal-sent-time><label>Stvarno vreme slanja iz Minimax-a *</label><input name="deliveredAt" type="datetime-local" step="1"></div>
+      <div class="field wide hidden" data-fiscal-sent-time><label>Stvarno vreme slanja iz Minimax-a (Beograd) *</label><input name="deliveredAt" type="datetime-local" step="1"></div>
       <div class="field wide"><label>Originalni fiskalni PDF *</label><input name="receipt" type="file" accept="application/pdf,.pdf" required><small>Do 5 MB. Original se arhivira i kada je već poslat iz Minimax-a. Bez dodavanja platnog QR-a ili drugih izmena.</small></div>
       ${basicFiscalChecks(o)}
       ${checks(kind)}
@@ -391,9 +393,66 @@
     <div class="field"><label for="fiscal-tin-${kind}">PIB izdavaoca prikazan na portalu *</label><input id="fiscal-tin-${kind}" name="verifiedTaxId" inputmode="numeric" pattern="115051176" maxlength="9" placeholder="PIB Adriatic Trade" required></div>
     <div class="field"><label for="fiscal-type-${kind}">Vrsta dokumenta prikazana na portalu *</label><select id="fiscal-type-${kind}" name="documentType" required><option value="">Izaberite proverenu vrstu</option><option value="normal-${kind}">${kind==='sale'?'Promet — prodaja':'Promet — refundacija'}</option></select></div>
     ${[['portalChecked','Na zvaničnom produkcionom portalu račun je važeći; PIB, PFR broj, datum i vreme odgovaraju originalu.'],['itemsChecked','Artikli, količine, porez i ukupan iznos na portalu i originalu odgovaraju porudžbini.'],['paymentChecked','Način plaćanja i, za refundaciju, referenca originalnog računa odgovaraju stvarnom poslu.']].map(([name,label])=>`<label class="checkbox"><input name="${name}" type="checkbox" value="yes" required><span>${label}</span></label>`).join('')}</fieldset>`;}
+  function bindFiscalImport(form,o){
+    const read=form.querySelector('[data-fiscal-read]'),pull=form.querySelector('[data-fiscal-import]');
+    if(!read)return;
+    const message=form.querySelector('[data-fiscal-import-message]'),preview=form.querySelector('[data-fiscal-preview]'),receipt=form.elements.receipt;
+    let importedFile=null;
+    const resetChecks=()=>{for(const field of ['confirmed','originalUnchanged','portalChecked','itemsChecked','paymentChecked','advanceResolved'])if(form.elements[field])form.elements[field].checked=false;};
+    receipt.addEventListener('change',()=>{
+      if(importedFile&&receipt.files[0]!==importedFile){
+        form.elements.pfrNumber.value='';form.elements.issuedAt.value='';form.elements.amount.value=o.total.toFixed(2);
+        if(/^(Original preuzet iz Minimax-a; PFR podaci očitani iz PDF-a\.|PFR podaci očitani iz priloženog originala\.)$/.test(form.elements.reason.value))form.elements.reason.value='';
+        importedFile=null;resetChecks();
+        message.textContent='PDF je promenjen. Ponovo očitajte podatke ili unesite ih ručno.';
+      }
+      preview.classList.toggle('hidden',!receipt.files[0]);
+    });
+    preview.addEventListener('click',()=>{
+      if(!receipt.files[0])return;
+      const url=URL.createObjectURL(receipt.files[0]);window.open(url,'_blank','noopener');
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+    });
+    const run=async fromMinimax=>{
+      if(fromMinimax&&(receipt.files[0]||form.elements.pfrNumber.value||form.elements.issuedAt.value)&&!confirm('Zameniti trenutno uneti original i PFR podatke?'))return;
+      const file=receipt.files[0];
+      if(!fromMinimax&&!file){message.textContent='Prvo priložite originalni fiskalni PDF.';return;}
+      setBusy(form,true);message.textContent=fromMinimax?'Preuzimanje već izdatog računa…':'Očitavanje originalnog PDF-a…';
+      try{
+        const lib=await import('./fiscal-pdf.js?v=1');
+        const original=fromMinimax?lib.originalPdfFile((await api('/admin/orders/'+encodeURIComponent(o.id)+'/fiscal-import')).pdf):file;
+        const fields=await lib.readFiscalPdf(original,o.total);
+        if(!form.isConnected)return;
+        if(LOCAL_IPS_PAYMENTS.includes(o.payment)&&!/^instant plaćanje$/i.test(fields.payment))throw Error('Način plaćanja očitan sa računa ne odgovara IPS uplati.');
+        if(o.payment==='Pouzećem'&&!/^drugo(?: bezgotovinsko plaćanje)?$/i.test(fields.payment))throw Error('Proverite način plaćanja za pouzeće. Unesite podatke ručno ako je ispravan.');
+        if(fromMinimax){const transfer=new DataTransfer();transfer.items.add(original);receipt.files=transfer.files;if(!receipt.files[0])throw Error('Preuzeti original nije priložen. Priložite ga ručno.');}
+        importedFile=receipt.files[0];resetChecks();
+        form.elements.pfrNumber.value=fields.pfrNumber;form.elements.issuedAt.value=fields.dateTime;form.elements.amount.value=fields.amount.toFixed(2);
+        if(!form.elements.reason.value)form.elements.reason.value=fromMinimax?'Original preuzet iz Minimax-a; PFR podaci očitani iz PDF-a.':'PFR podaci očitani iz priloženog originala.';
+        preview.classList.remove('hidden');
+        message.textContent='Očitano: '+fields.payment+'. Proverite original, stavke, način plaćanja i email kupca, pa potvrdite slanje. Ništa još nije poslato.';
+      }catch(error){
+        if(form.isConnected)message.textContent=(typeof error?.message==='string'&&error.message.length<250?error.message+' ':'')+'Automatsko očitavanje nije završeno. Ručni unos i prilaganje ostaju dostupni.';
+      }finally{setBusy(form,false);}
+    };
+    read.addEventListener('click',()=>run(false));pull?.addEventListener('click',()=>run(true));
+  }
+  function belgradeFiscalIso(value){
+    const m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+    if(!m)throw Error('Neispravno vreme.');
+    const parts=m.slice(1).map(x=>Number(x||0)),[year,month,day,hour,minute,second]=parts;
+    const zone=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Belgrade',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    const naive=Date.UTC(year,month-1,day,hour,minute,second);
+    const matches=[60,120].map(offset=>new Date(naive-offset*60000)).filter(d=>{
+      const fields=Object.fromEntries(zone.formatToParts(d).map(p=>[p.type,p.value]));
+      return ['year','month','day','hour','minute','second'].every((key,i)=>Number(fields[key])===parts[i]);
+    });
+    if(matches.length!==1)throw Error('Neispravno ili nejednoznačno vreme.');
+    return matches[0].toISOString();
+  }
   async function saveFiscal(e,o){
     e.preventDefault();const form=e.currentTarget,fd=new FormData(form);
-    for(const key of ['issuedAt','deliveredAt']){const value=fd.get(key);if(value){const date=new Date(value);if(!Number.isFinite(date.getTime())){notify('Proverite vreme izdavanja i slanja.');return;}fd.set(key,date.toISOString());}}
+    try{for(const key of ['issuedAt','deliveredAt']){const value=fd.get(key);if(value)fd.set(key,belgradeFiscalIso(value));}}catch{notify('Proverite vreme izdavanja i slanja u Beogradu.');return;}
     const file=form.elements.receipt.files[0];if(file&&file.size>5*1024*1024){notify('PDF može imati najviše 5 MB.');return;}
     if(!confirm(form.dataset.reviewOnly?'Sačuvati original i izabranu proveru, bez ponovnog slanja?':'Sačuvati provereni originalni fiskalni dokument i izabrani način dostavljanja kupcu?'))return;
     if(!form.dataset.operationId)form.dataset.operationId=crypto.randomUUID();

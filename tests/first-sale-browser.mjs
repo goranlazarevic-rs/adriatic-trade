@@ -7,20 +7,40 @@ import {harness} from './helpers/local-delivery-harness.mjs';
 import {reviewFields} from './helpers/fiscal-review-fixture.mjs';
 const require=createRequire(import.meta.url),{chromium}=require(process.env.PLAYWRIGHT_MODULE_PATH||'playwright');
 const root=process.cwd(),host='adriatic-trade-orders.lakifinance.workers.dev';
-const server=http.createServer((req,res)=>{const file=path.join(root,new URL(req.url,'http://localhost').pathname);if(!file.startsWith(root+path.sep)){res.writeHead(403).end();return;}try{res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'image/png');res.end(fs.readFileSync(file));}catch{res.writeHead(404).end();}});
+const server=http.createServer((req,res)=>{const file=path.join(root,new URL(req.url,'http://localhost').pathname);if(!file.startsWith(root+path.sep)){res.writeHead(403).end();return;}try{res.setHeader('Content-Type',/\.m?js$/.test(file)?'application/javascript':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'image/png');res.end(fs.readFileSync(file));}catch{res.writeHead(404).end();}});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXECUTABLE?{executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--in-process-gpu']}:{})});
 try{for(const width of [1440,390,320]){
   const h=harness();h.ctx.env.FIRST_SALE_MODE='manual-minimax';const id=await h.add('AT-20261103-BROWSER',{local:false});
   const page=await browser.newPage({viewport:{width,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
   await page.route('https://**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.hostname!==host){if(u.pathname.endsWith('adriatic-trade-logo-header.png'))return route.fulfill({contentType:'image/png',body:fs.readFileSync('assets/img/adriatic-trade-logo-header.png')});return route.abort();}
     const requestHeaders={...r.headers()};delete requestHeaders.origin;requestHeaders.Origin='https://adriatictrade.rs';
+    if(width===1440&&u.pathname.endsWith('/fiscal-import')&&r.method()==='GET'){
+      assert.equal(r.method(),'GET');return route.fulfill({status:200,headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'},body:JSON.stringify({ok:true,pdf:{filename:'synthetic-original.pdf',data:fs.readFileSync('tests/fixtures/fiscal-synthetic.base64','utf8').trim()}})});
+    }
     const response=await h.ctx.run(new Request(r.url(),{method:r.method(),headers:requestHeaders,...(['GET','HEAD'].includes(r.method())?{}:{body:r.postDataBuffer()})}));
+    if(width===1440&&u.pathname.endsWith('/confirm')&&response.ok){
+      const data=await response.json();data.order.minimaxSaleDraft={status:'verified',connected:true,reference:'WEBSHOP:'+id,link:null};
+      return route.fulfill({status:response.status,headers:{...Object.fromEntries(response.headers),'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
+    }
     return route.fulfill({status:response.status,headers:{...Object.fromEntries(response.headers),'Access-Control-Allow-Origin':'*'},body:Buffer.from(await response.arrayBuffer())});});
   await page.addInitScript(()=>sessionStorage.setItem('at_admin_token','synthetic-admin-token-for-tests-only'));await page.goto(`http://127.0.0.1:${server.address().port}/admin.html`);
   await page.locator('[data-confirm]').click();const fiscal=page.locator('[data-fiscal-form]');await fiscal.waitFor();const shipping=page.locator('[data-ship-form]');assert.equal(await shipping.locator('button[type="submit"]').isDisabled(),true);
   assert.equal(await page.locator('[data-fiscal-invoice-rows] tbody tr').count(),2);assert.match(await page.locator('[data-fiscal-invoice-rows]').textContent(),/299,00 RSD/);
-  await fiscal.locator('[name="pfrNumber"]').fill('7AF4D923-E3B30A31-903');await fiscal.locator('[name="issuedAt"]').fill(new Date(Date.now()-120000).toISOString().slice(0,16));
-  await fiscal.locator('[name="reason"]').fill('Synthetic original fiscal document checked');await fiscal.locator('[name="confirmed"]').check();await fiscal.locator('[name="receipt"]').setInputFiles({name:'synthetic-fiscal.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\nSYNTHETIC FORMAT FIXTURE')});
+  if(width===1440){
+    const before=h.state.emails.length;await fiscal.locator('[data-fiscal-import]').click();
+    await fiscal.locator('[data-fiscal-import-message]').filter({hasText:'Očitano:'}).waitFor();
+    assert.equal(await fiscal.locator('[name="pfrNumber"]').inputValue(),'TEST0001-TEST0002-903');
+    assert.match(await fiscal.locator('[name="issuedAt"]').inputValue(),/^2026-11-03T10:00(?::00)?$/);
+    assert.equal(Number(await fiscal.locator('[name="amount"]').inputValue()),1018);
+    assert.equal(await fiscal.locator('[name="confirmed"]').isChecked(),false);
+    assert.equal(await fiscal.locator('[name="originalUnchanged"]').isChecked(),false);
+    assert.equal(await fiscal.locator('[name="receipt"]').evaluate(async input=>btoa(String.fromCharCode(...new Uint8Array(await input.files[0].arrayBuffer())))),fs.readFileSync('tests/fixtures/fiscal-synthetic.base64','utf8').trim());
+    assert.equal(h.state.emails.length,before);assert.equal(h.receiptFiles.size,0);assert.equal(h.sql.prepare('SELECT count(*) n FROM fiscal_documents').get().n,0);
+  }else{
+    await fiscal.locator('[name="pfrNumber"]').fill('7AF4D923-E3B30A31-903');await fiscal.locator('[name="issuedAt"]').fill(new Date(Date.now()-120000).toISOString().slice(0,16));
+    await fiscal.locator('[name="receipt"]').setInputFiles({name:'synthetic-fiscal.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\nSYNTHETIC FORMAT FIXTURE')});
+  }
+  await fiscal.locator('[name="reason"]').fill('Synthetic original fiscal document checked');await fiscal.locator('[name="confirmed"]').check();
   await fiscal.locator('[name="originalUnchanged"]').check();
   const toggle=fiscal.locator('[data-fiscal-review-toggle]');assert.equal(await toggle.isChecked(),false);assert.equal(await fiscal.locator('[name="verificationUrl"]').isDisabled(),true);
   await fiscal.locator('[name="deliveryMode"]').selectOption('minimax');assert.equal(await fiscal.locator('[name="receipt"]').getAttribute('required'),'');await fiscal.locator('[name="deliveryMode"]').selectOption('panel');
