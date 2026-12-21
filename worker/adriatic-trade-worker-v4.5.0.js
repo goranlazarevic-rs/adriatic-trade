@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.9",
+        version: "4.15.10",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -633,12 +633,22 @@ async function handleAdmin(request, env, url, origin, ctx) {
       return notificationResponse(env, order.id, origin, true);
     }
     if (!env.RESEND_API_KEY) return json({ ok: false, error: "Resend API ključ nije podešen." }, 503, origin);
+    // Only send an IPS payment request for unpaid handover orders. The same
+    // generator is used by the admin preview, so amount and reference agree.
+    // Persist the original attachment in the outbox for identical email retries.
+    const handoverQrNeeded = isIpsAtHandover(order) && order.operations.paymentStatus === "unpaid";
+    let qrAttachment = null;
+    if (handoverQrNeeded) {
+      const qr = await generateIpsQr(order);
+      if (qr.ok) qrAttachment = { filename: `IPS-${order.id}.png`, content: arrayBufferToBase64(qr.buffer) };
+    }
     const payload = {
       from: FROM_EMAIL,
       to: [order.customer.email],
       reply_to: WEBSHOP_EMAIL,
       subject: `Dogovoren termin lične isporuke — ${order.id}`,
-      html: localScheduleEmailHtml(order, { date, timeWindow, location }),
+      html: localScheduleEmailHtml(order, { date, timeWindow, location }, Boolean(qrAttachment)),
+      ...(qrAttachment ? { attachments: [qrAttachment] } : {}),
       tags: [
         { name: "category", value: "local_delivery_scheduled" },
         { name: "order_id", value: order.id }
@@ -648,10 +658,11 @@ async function handleAdmin(request, env, url, origin, ctx) {
     const now = new Date().toISOString();
     const next = { ...current, localDelivery: { date, timeWindow, location, scheduledAt: now, notifiedAt: "", deliveredAt: current.localDelivery?.deliveredAt || "" } };
     const results = await commitNotification(env, order.id, [
-      env.DB.prepare("UPDATE order_operations SET data_json=?, revision=revision+1 WHERE order_id=? AND revision=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_operations.order_id AND status='confirmed' AND payment=?)")
-        .bind(JSON.stringify(next), order.id, order.operationsRevision, order.payment),
+      env.DB.prepare("UPDATE order_operations SET data_json=?, revision=revision+1 WHERE order_id=? AND revision=? AND EXISTS(SELECT 1 FROM orders WHERE id=order_operations.order_id AND status='confirmed' AND payment=? AND total=? AND customer_email=?)")
+        .bind(JSON.stringify(next), order.id, order.operationsRevision, order.payment, order.total, order.customer.email),
       env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, 'local_delivery_scheduled', ?, ? WHERE changes()=1")
-        .bind(order.id, `Administrator (zajednički ključ) · Termin lične isporuke: ${date}, ${timeWindow}; mesto: ${location}. Email je sačuvan za slanje.`, now)
+        .bind(order.id, `Administrator (zajednički ključ) · Termin lične isporuke: ${date}, ${timeWindow}; mesto: ${location}. Email je sačuvan za slanje.` +
+          (handoverQrNeeded ? (qrAttachment ? " IPS QR za plaćanje pri preuzimanju je priložen." : " IPS QR nije dostupan; potvrda termina je pripremljena bez QR priloga.") : ""), now)
     ], payload, { schedule: { date, timeWindow, location } });
     if (!results[0].meta.changes) return json({ ok: false, error: "Podaci su promenjeni. Osvežite porudžbinu." }, 409, origin);
     return notificationResponse(env, order.id, origin);
@@ -1565,7 +1576,17 @@ function formatLocalDeliveryDate(value) {
   } catch { return value; }
 }
 
-function localScheduleEmailHtml(order, schedule) {
+function localScheduleEmailHtml(order, schedule, qrAttached = false) {
+  const handoverNotice = order.operations.paymentStatus === "unpaid"
+    ? `<div style="margin-top:18px;padding:16px 18px;background:#eef5f8;border:1px solid #d9e7ec;border-radius:12px;color:#40545f;font-size:14px;line-height:1.6;">
+        <strong style="color:#10283d;">Iznos za plaćanje: ${escapeHtml(formatPaymentRsd(order.total))}</strong>
+        <p><strong>Uplatu izvršite prilikom preuzimanja robe, a ne unapred.</strong> Plaćate IPS QR kodom pri preuzimanju. Ako ste porudžbinu u međuvremenu već platili, ne ponavljajte uplatu.</p>
+        ${qrAttached
+          ? '<p>U prilogu je PNG slika NBS IPS QR koda. Sačuvajte je i pri preuzimanju skenirajte ili uvezite iz galerije u aplikaciji svoje banke. Pre potvrde proverite primaoca, račun, iznos i poziv na broj prema instrukcijama ispod.</p>' + bankTransferEmailHtml(order, { exactAmount: true })
+          : '<p>IPS QR trenutno nije dostupan u prilogu. Na mestu preuzimanja proverićemo instrukcije za uplatu. Termin je dogovoren i nemojte plaćati unapred.</p>'}
+        <p>QR kod je nalog za uplatu, a ne fiskalni račun niti potvrda izvršene uplate.</p>
+      </div>`
+    : '<p><strong>Nemojte ponavljati uplatu.</strong> Status plaćanja je već evidentiran; eventualne nedoumice proverićemo pri preuzimanju.</p>';
   return emailShell(`
     <div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#b69a69;font-weight:700;">Lična isporuka</div>
     <h1 style="font-size:25px;line-height:1.22;margin:8px 0 10px;color:#10283d;">Termin isporuke je dogovoren.</h1>
@@ -1576,7 +1597,7 @@ function localScheduleEmailHtml(order, schedule) {
       <strong style="color:#10283d;">Mesto:</strong> ${escapeHtml(schedule.location)}<br>
       <strong style="color:#10283d;">Plaćanje:</strong> ${escapeHtml(order.payment)}
     </div>
-    ${isIpsAtHandover(order) ? IPS_AT_HANDOVER_NOTICE : isBankLocalPayment(order) ? bankTransferEmailHtml(order) : ""}
+    ${isIpsAtHandover(order) ? handoverNotice : isBankLocalPayment(order) ? bankTransferEmailHtml(order) : ""}
     <p style="margin:20px 0 0;color:#69747c;font-size:13px;line-height:1.6;">Ako je potrebna promena, odgovorite na ovaj email ili pozovite broj naveden u kontaktima prodavca.</p>
   `);
 }
@@ -1725,10 +1746,14 @@ function bankTransferDetails(order) {
     currency: "RSD", model: fields.RO.slice(0, 2), reference: fields.RO.slice(2), purpose: fields.S, paymentCode: fields.SF };
 }
 
-function bankTransferEmailHtml(order) {
+function formatPaymentRsd(value) {
+  return new Intl.NumberFormat("sr-Latn-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value) + " RSD";
+}
+
+function bankTransferEmailHtml(order, { exactAmount = false } = {}) {
   const b = bankTransferDetails(order);
   return `<div style="margin-top:14px;line-height:1.7;">${[
-    ["Primalac", b.payee], ["Račun", b.account], ["Iznos", formatRsd(b.amount)],
+    ["Primalac", b.payee], ["Račun", b.account], ["Iznos", exactAmount ? formatPaymentRsd(b.amount) : formatRsd(b.amount)],
     ["Šifra plaćanja", b.paymentCode], ["Model", b.model], ["Poziv na broj", b.reference], ["Svrha", b.purpose]
   ].map(([label, value]) => `<div><strong>${label}:</strong> ${escapeHtml(value)}</div>`).join("")}
   <p>Robu predajemo nakon provere evidentirane uplate na računu firme. Potvrda porudžbine ili generisanje QR koda ne znači da je uplata primljena.</p></div>`;
