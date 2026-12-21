@@ -102,3 +102,35 @@ test('lost commit response recovers using original operation without duplicating
 test('read never creates missing gate or enables sales; deleted gate blocks changes',async()=>{
  const h=setup(),b=await change(h);h.sql.exec('DELETE FROM checkout_intake');assert.equal((await call(h)).status,503);assert.equal((await call(h,b)).status,503);assert.equal(events(h),0);
 });
+
+test('allocation tracks actual physical reservations by order and fulfillment, without subtracting again or returning stock',async()=>{
+ const h=setup();
+ const fixtures=[
+  ['new',null,2],['confirmed','ready',3],['shipped','shipped',7],
+  ['shipped','delivered',4],['shipped','returned',5],['shipped','failed',6],
+  ['cancelled',null,8],['rejected',null,9]
+ ];
+ for(const [i,[status,fulfillment,qty]] of fixtures.entries()){
+  const id='AT-20990101-STOCK'+i;
+  await h.add(id,{local:false,status,...(fulfillment?{operations:{fulfillment}}:{})});
+  h.sql.prepare("INSERT INTO checkout_admissions VALUES (?,?,?,1)").run(id,JSON.stringify([{sku:'10306',qty},{sku:'10086',qty:1}]),'2099-01-01');
+ }
+ h.sql.prepare("INSERT INTO checkout_admissions VALUES (?,?,?,1)").run('missing-order',JSON.stringify([{sku:'10306',qty:1}]),'2099-01-01');
+ h.sql.exec("UPDATE checkout_stock SET remaining=8 WHERE sku='10306'");
+ const s=await snapshot(h);
+ const product=s.products.find(p=>p.sku==='10306');
+ assert.equal(product.remaining,8);
+ assert.deepEqual(product.allocation,{reserved:5,dispatched:7,delivered:4,review:29,deliveryStatusKnown:true});
+ assert.deepEqual(s.products.find(p=>p.sku==='10086').allocation,{reserved:2,dispatched:1,delivered:1,review:4,deliveryStatusKnown:true});
+ h.sql.prepare("UPDATE orders SET status='confirmed' WHERE id=?").run('AT-20990101-STOCK0');
+ assert.deepEqual((await snapshot(h)).products.find(p=>p.sku==='10306').allocation,product.allocation);
+ h.sql.prepare("UPDATE orders SET status='shipped' WHERE id=?").run('AT-20990101-STOCK0');
+ const after=await snapshot(h);
+ assert.deepEqual(after.products.find(p=>p.sku==='10306').allocation,{...product.allocation,reserved:3,dispatched:9});
+ assert.equal(remaining(h),8);assert.equal(after.revision,s.revision);assert.equal(events(h),0);
+ assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM checkout_admissions').get().n,9);
+});
+test('empty installation without operational table reports delivery status unavailable',async()=>{
+ const h=setup(),s=await snapshot(h);
+ assert.deepEqual(s.products.find(p=>p.sku==='10306').allocation,{reserved:0,dispatched:0,delivered:0,review:0,deliveryStatusKnown:false});
+});

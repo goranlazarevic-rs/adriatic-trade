@@ -61,3 +61,48 @@
 
 [data-fiscal-panel]{overflow-wrap:anywhere}
 [data-fiscal-panel] input,[data-fiscal-panel] select,[data-fiscal-panel] textarea{min-width:0;max-width:100%}
+
+/* Guided order workflow — headings, server-derived progress, and direct navigation. */
+.order-workflow-nav{border:1px solid #d6e2e3;border-radius:14px;padding:14px;background:#fbfdfe;margin-bottom:18px}
+.workflow-nav-head{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px}
+.workflow-nav-head h3{margin:0;color:var(--navy);font-size:1.05rem}
+.workflow-nav-head p{margin:5px 0 0;font-size:.86rem;color:var(--muted)}
+.workflow-compact{display:flex;align-items:center;gap:7px;font-size:.83rem;min-height:36px;max-width:100%}
+.workflow-compact input{width:auto;flex:none}
+.order-workflow-nav ol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;list-style:none;margin:12px 0 0;padding:0}
+.order-workflow-nav li{min-width:0}
+.workflow-nav-item{font:inherit;font-size:.84rem;width:100%;min-width:0;min-height:58px;text-align:left;display:flex;gap:9px;align-items:center;border:1px solid #d6e2e3;border-radius:10px;padding:9px;background:#fff;color:var(--navy);cursor:pointer}
+.workflow-nav-item span:last-child{min-width:0;overflow-wrap:anywhere}
+.workflow-nav-item small{display:block;font-size:.73rem;color:#526576;margin-top:2px}
+.workflow-num{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:50%;font-weight:800;border:1px solid #d6e2e3;background:#f4f7f8}
+.workflow-current{border-color:#17617e;background:#edf7fa}
+.workflow-current .workflow-num{background:#17617e;color:white;border-color:#17617e}
+.workflow-complete .workflow-num{background:#e6f2e7;border-color:#b0cbb1;color:#315c37}
+.workflow-review .workflow-num,.workflow-stopped .workflow-num{background:#f7ede2;color:#78532a}
+.workflow-selected{outline:2px solid #7397ac;outline-offset:1px}
+.order-workflow-step{border:1px solid #d6e2e3;background:#fff;border-radius:14px;padding:16px;margin-top:16px;min-width:0;scroll-margin-top:112px}
+.order-workflow-step[hidden]{display:none!important}
+.workflow-section-current{border-color:#17617e;border-left:4px solid #17617e;padding-left:13px}
+.workflow-step-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap}
+.workflow-step-head h3{margin:0;color:var(--navy);font-size:1.03rem;overflow-wrap:anywhere}
+.workflow-status{font-size:.73rem;font-weight:700;padding:4px 8px;border-radius:7px;background:#f1f4f5;color:#526576}
+.workflow-section-current .workflow-status{background:#e3f1f6;color:#16546c}
+.workflow-section-complete .workflow-status{background:#e6f2e7;color:#315c37}
+.workflow-section-review .workflow-status,.workflow-section-stopped .workflow-status{background:#f7ede2;color:#78532a}
+.workflow-instruction{font-size:.88rem;color:#526576;margin:8px 0 15px}
+.order-workflow-step>.admin-box,.order-workflow-step>.notice{margin:12px 0}
+.workflow-step-footer{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;margin-top:14px}
+.workflow-step-footer .btn{font-size:.8rem;min-height:44px}
+.availability-free span{display:block;color:#526576;font-size:.84rem}
+.availability-free strong{font-size:1.3rem;display:inline-block;padding-top:2px;color:var(--navy)}
+.availability-allocation{margin:8px 0 14px;display:grid;gap:6px;font-size:.81rem}
+.availability-allocation div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:7px}
+.availability-allocation dt{color:#526576}
+.availability-allocation dd{margin:0;font-weight:750;font-variant-numeric:tabular-nums;white-space:nowrap}
+.availability-allocation .allocation-review dt,.availability-allocation .allocation-review dd{color:#78532a}
+@media(max-width:620px){
+  .order-workflow-nav ol{grid-template-columns:1fr}
+  .order-workflow-step{padding:12px;scroll-margin-top:86px}
+  .workflow-section-current{padding-left:9px}
+  .workflow-step-footer .btn{width:100%}
+}
