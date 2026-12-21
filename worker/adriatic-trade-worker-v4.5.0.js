@@ -494,7 +494,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     return json({ ok: true, orders: (result.results || []).map(rowToOrder) }, 200, origin);
   }
 
-  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|email-retry|minimax-draft|minimax-sale-draft|fiscal|fiscal-review))?$/);
+  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|email-retry|minimax-draft|minimax-sale-draft|fiscal-import|fiscal|fiscal-review))?$/);
   if (!match) return json({ ok: false, error: "Not found" }, 404, origin);
 
   const orderId = decodeURIComponent(match[1]);
@@ -503,6 +503,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
   if (!order) return json({ ok: false, error: "Porudžbina nije pronađena." }, 404, origin);
   if (action === 'minimax-draft') return mmHandleDraft(request, env, order, origin);
   if (action === 'minimax-sale-draft') return handleMinimaxSaleDraft(request,env,order,origin,ctx);
+  if (action === 'fiscal-import') return handleMinimaxFiscalImport(request,env,order,origin);
   if (request.method === 'POST' && await mmStagingEnabled(env)) {
     await mmEnsureSchema(env.DB);
     const active = await env.DB.prepare("SELECT status FROM minimax_drafts WHERE order_id=? AND status IN ('sending','attention','created')").bind(order.id).first();
@@ -2602,12 +2603,19 @@ async function mmReadBody(request) {
   mmDemand(request.body,'INVALID_REQUEST'); const reader=request.body.getReader(),decoder=new TextDecoder();let size=0,text='';
   try {while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;mmDemand(size<=8192,'REQUEST_TOO_LARGE');text+=decoder.decode(part.value,{stream:true});}text+=decoder.decode();return JSON.parse(text);} catch {throw new Error('INVALID_REQUEST');} finally {await reader.cancel().catch(()=>{});}
 }
-async function mmRequest(url,options) {
+async function mmRequest(url,options,limit) {
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),15000);
   try {
     const response=await fetch(url,{...options,redirect:'manual',signal:abort.signal});
     if(!response.ok)throw Object.assign(new Error('MINIMAX_HTTP_ERROR'),{upstreamStatus:response.status});
-    const text=await response.text();mmDemand(text.length<2000000,'MINIMAX_INVALID_RESPONSE');
+    // Preserve the established transport for all non-fiscal requests. Only the
+    // fiscal import opts into the larger, bounded streaming response.
+    let text;
+    if(limit===undefined){text=await response.text();mmDemand(text.length<2000000,'MINIMAX_INVALID_RESPONSE');}
+    else{
+      const reader=response.body?.getReader(),decoder=new TextDecoder();let size=0;text='';
+      if(reader){try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;mmDemand(size<limit,'MINIMAX_INVALID_RESPONSE');text+=decoder.decode(part.value,{stream:true});}text+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}}
+    }
     return {status:response.status,headers:response.headers,text};
   } catch(error) {
     const safe=new Error(['MINIMAX_HTTP_ERROR','MINIMAX_INVALID_RESPONSE'].includes(error.message)?error.message:abort.signal.aborted?'MINIMAX_TIMEOUT':'MINIMAX_NETWORK_ERROR');
@@ -2624,8 +2632,8 @@ async function mmLogin(env) {
   const auth=mmJson(response.text);mmDemand(typeof auth.access_token==='string' && auth.access_token.length>0 && String(auth.token_type).toLowerCase()==='bearer','MINIMAX_INVALID_AUTH');
   return auth.access_token;
 }
-async function mmGet(token,path) {
-  const result=await mmRequest(MM_API+path,{method:'GET',headers:{Authorization:`Bearer ${token}`,Accept:'application/json'}});
+async function mmGet(token,path,limit) {
+  const result=await mmRequest(MM_API+path,{method:'GET',headers:{Authorization:`Bearer ${token}`,Accept:'application/json'}},limit);
   return mmJson(result.text);
 }
 async function mmPreflight(token,payload) {
@@ -3020,6 +3028,82 @@ async function flushMinimaxSaleDrafts(env,orderId=null) {
   const jobs=await db.prepare("SELECT order_id FROM minimax_sale_drafts WHERE status='queued' AND (? IS NULL OR order_id=?) ORDER BY created_at LIMIT 5")
     .bind(orderId,orderId).all();
   for(const job of jobs.results)await submitMinimaxSaleDraft(env,job);
+}
+
+// Read-only import of an already issued invoice tied to the existing verified
+// webshop draft. Never issue, generate, send, change or search by amount alone.
+const MM_PDF_LIMIT=5*1024*1024, MM_PDF_JSON_LIMIT=7500000;
+function mmIssuedInvoiceMatches(invoice,order,id) {
+  const payment=minimaxSalePayment(order);
+  mmDemand(invoice?.IssuedInvoiceId===id && invoice.Status==='I' && Number.isSafeInteger(invoice.InvoiceNumber) && invoice.InvoiceNumber>0,'MINIMAX_INVOICE_NOT_ISSUED');
+  mmDemand(invoice.InvoiceType==='R' && invoice.DocumentReference===`WEBSHOP:${order.id}` &&
+    invoice.DocumentNumbering?.ID===77630 && invoice.Customer?.ID===9775669 && invoice.Currency?.ID===2 &&
+    mmCents(invoice.InvoiceValue)===mmCents(order.total),'MINIMAX_ISSUED_INVOICE_MISMATCH');
+  const expected=firstSaleInvoiceRows(order),actual=invoice.IssuedInvoiceRows;
+  mmDemand(Array.isArray(actual)&&actual.length===expected.length,'MINIMAX_ISSUED_INVOICE_MISMATCH');
+  const key=(sku,qty,unit,value)=>JSON.stringify([sku,qty,mmCents(unit),mmCents(value)]);
+  const expectedKeys=expected.map(r=>key(r.sku,r.qty,r.price,r.value)).sort();
+  const actualKeys=actual.map(r=>{
+    mmDemand(Object.hasOwn(MM_ITEMS,r.ItemCode)&&r.Item?.ID===MM_ITEMS[r.ItemCode][0]&&r.UnitOfMeasurement==='kom'&&
+      r.VATPercent===20&&r.Discount===0&&r.DiscountPercent===0,'MINIMAX_ISSUED_INVOICE_MISMATCH');
+    return key(r.ItemCode,r.Quantity,r.PriceWithVAT,r.Value);
+  }).sort();
+  mmDemand(JSON.stringify(actualKeys)===JSON.stringify(expectedKeys),'MINIMAX_ISSUED_INVOICE_MISMATCH');
+  const methods=invoice.IssuedInvoicePaymentMethods;
+  mmDemand(payment&&Array.isArray(methods)&&methods.length===1&&methods[0].PaymentMethod?.ID===payment.id&&
+    mmCents(methods[0].Amount)===mmCents(order.total),'MINIMAX_ISSUED_INVOICE_MISMATCH');
+}
+function mmPdfMetadata(a) {
+  return a&&typeof a.FileName==='string'&&/\.pdf$/i.test(a.FileName)&&(!a.MimeType||(typeof a.MimeType==='string'&&a.MimeType.toLowerCase()==='application/pdf'));
+}
+function mmPdfAttachment(a) {
+  const data=a?.AttachmentData;
+  mmDemand(mmPdfMetadata(a)&&typeof data==='string'&&data.length<=Math.ceil(MM_PDF_LIMIT/3)*4&&
+    data.length%4===0&&/^[A-Za-z0-9+/]+={0,2}$/.test(data)&&data.startsWith('JVBERi0'),'MINIMAX_PDF_UNAVAILABLE');
+  const padding=data.endsWith('==')?2:data.endsWith('=')?1:0;
+  mmDemand(data.length/4*3-padding<=MM_PDF_LIMIT,'MINIMAX_PDF_UNAVAILABLE');
+  return {filename:safePdfFilename(a.FileName),data};
+}
+async function mmFetchIssuedPdf(token,invoice,path) {
+  let attachment=invoice.InvoiceAttachment;
+  // The invoice may contain its PDF directly, or only attachment metadata.
+  // Do not select an arbitrary PDF from a multi-attachment invoice.
+  if(!mmPdfMetadata(attachment)){
+    const list=await mmGet(token,path+'/attachments',MM_PDF_JSON_LIMIT);
+    mmDemand(Array.isArray(list),'MINIMAX_PDF_UNAVAILABLE');
+    const pdfs=list.filter(mmPdfMetadata);
+    mmDemand(pdfs.length===1,'MINIMAX_PDF_UNAVAILABLE');
+    attachment=pdfs[0];
+  }
+  if(!attachment.AttachmentData){
+    const documentId=attachment.Document?.ID,attachmentId=attachment.DocumentAttachmentId;
+    mmDemand(Number.isSafeInteger(documentId)&&documentId>0&&Number.isSafeInteger(attachmentId)&&attachmentId>0,'MINIMAX_PDF_UNAVAILABLE');
+    const full=await mmGet(token,`orgs/81179/documents/${documentId}/attachments/${attachmentId}`,MM_PDF_JSON_LIMIT);
+    mmDemand(full.Document?.ID===documentId&&full.DocumentAttachmentId===attachmentId&&full.FileName===attachment.FileName,'MINIMAX_PDF_UNAVAILABLE');
+    attachment=full;
+  }
+  return mmPdfAttachment(attachment);
+}
+async function handleMinimaxFiscalImport(request,env,order,origin) {
+  const fail=(error,status=409,code='MINIMAX_FISCAL_IMPORT_UNAVAILABLE')=>json({ok:false,error,code},status,origin,{'Cache-Control':'no-store'});
+  if(request.method!=='GET')return fail('Dozvoljeno je samo čitanje već izdatog računa.',405);
+  if(!minimaxSaleEnabled(env))return fail('Minimax veza nije aktivna.',503);
+  if(order.status!=='confirmed'||order.fiscalControl?.sale||order.fiscalControl?.preparationError)return fail('Porudžbina nije spremna za uvoz prodajnog fiskalnog računa.');
+  const job=await env.DB.prepare('SELECT status,external_id FROM minimax_sale_drafts WHERE order_id=?').bind(order.id).first();
+  const id=job?.external_id;
+  if(job?.status!=='verified'||!Number.isSafeInteger(id)||id<=0)return fail('Nedostaje potvrđen Minimax nacrt. Priložite original ručno.');
+  try{
+    const token=await mmLogin(env),path=`orgs/81179/issuedinvoices/${id}`;
+    const invoice=await mmGet(token,path,MM_PDF_JSON_LIMIT);
+    mmIssuedInvoiceMatches(invoice,order,id);
+    const pdf=await mmFetchIssuedPdf(token,invoice,path);
+    // Do not write the archive, mark delivery or enqueue email here.
+    return json({ok:true,pdf},200,origin,{'Cache-Control':'no-store'});
+  }catch(error){
+    const code=minimaxSaleError(error);
+    const message=code==='MINIMAX_INVOICE_NOT_ISSUED'?'Račun još nije potvrđen kao izdat u Minimax-u.':code==='MINIMAX_ISSUED_INVOICE_MISMATCH'?'Izdati račun ne odgovara porudžbini. Proverite Minimax.':'Originalni fiskalni PDF nije pouzdano preuzet. Priložite ga ručno.';
+    return fail(message,409,code);
+  }
 }
 
 async function handleMinimaxSaleDraft(request,env,order,origin,ctx) {
