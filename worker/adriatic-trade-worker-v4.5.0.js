@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.8",
+        version: "4.15.9",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -1233,7 +1233,28 @@ async function publicAvailability(env, origin) {
 // One SQLite statement supplies a coherent snapshot even while orders arrive.
 // Missing migration/control/gate is an error, never an implicit open state.
 async function availabilitySnapshot(db) {
-  const row=await db.prepare(`SELECT revision,
+  // Operations is created by the order admin flow; an empty installation may not have it yet.
+  // Read order/reservation counts in the same snapshot as the remaining quota. No stock writes.
+  const hasOperations=Boolean(await db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='order_operations'").first());
+  const fulfillment=hasOperations?"json_extract(op.data_json,'$.fulfillment')":"NULL";
+  const row=await db.prepare(`WITH reservation_detail AS (
+    SELECT json_extract(r.value,'$.sku') AS sku, CAST(json_extract(r.value,'$.qty') AS INTEGER) AS units,
+      CASE WHEN o.id IS NULL OR o.status NOT IN ('new','confirmed','shipped') OR ${fulfillment} IN ('returned','failed') THEN 'review'
+        WHEN o.status IN ('new','confirmed') THEN 'reserved'
+        WHEN o.status='shipped' AND ${fulfillment}='delivered' THEN 'delivered'
+        ELSE 'dispatched' END AS category
+    FROM checkout_admissions a JOIN json_each(a.requirements_json) r
+    LEFT JOIN orders o ON o.submission_id=a.submission_id
+    ${hasOperations?"LEFT JOIN order_operations op ON op.order_id=o.id":""}
+    WHERE a.admitted=1
+  ), reservation_totals AS (
+    SELECT sku, SUM(CASE WHEN category='reserved' THEN units ELSE 0 END) AS reserved,
+      SUM(CASE WHEN category='dispatched' THEN units ELSE 0 END) AS dispatched,
+      SUM(CASE WHEN category='delivered' THEN units ELSE 0 END) AS delivered,
+      SUM(CASE WHEN category='review' THEN units ELSE 0 END) AS review
+    FROM reservation_detail GROUP BY sku
+  ) SELECT revision,
+    (SELECT json_group_array(json_object('sku',sku,'reserved',reserved,'dispatched',dispatched,'delivered',delivered,'review',review)) FROM reservation_totals) allocation,
     (SELECT mode FROM checkout_intake WHERE id=1) mode,
     (SELECT json_group_array(json_object('sku',sku,'state',state,'remaining',remaining,'updatedAt',updated_at,'reason',reason)) FROM checkout_stock) stock,
     (SELECT json_group_array(json_object('operationId',operation_id,'action',action,'sku',sku,'before',json(before_json),'after',json(after_json),'reason',reason,'actor',actor,'createdAt',created_at))
@@ -1241,7 +1262,9 @@ async function availabilitySnapshot(db) {
     FROM checkout_control WHERE id=1`).first();
   if (!row || !Number.isSafeInteger(row.revision) || !['paused','open'].includes(row.mode)) throw Error('Availability control missing');
   const stock=new Map(JSON.parse(row.stock).map(p=>[p.sku,p]));
-  const products=PHYSICAL_SKUS.map(sku=>({sku,name:PRODUCTS[sku].name,...(stock.get(sku)||{state:'unknown',remaining:null,updatedAt:null,reason:''})}));
+  const allocation=new Map(JSON.parse(row.allocation).map(({sku,...counts})=>[sku,counts]));
+  const products=PHYSICAL_SKUS.map(sku=>({sku,name:PRODUCTS[sku].name,...(stock.get(sku)||{state:'unknown',remaining:null,updatedAt:null,reason:''}),
+    allocation:{...({reserved:0,dispatched:0,delivered:0,review:0}),...allocation.get(sku),deliveryStatusKnown:hasOperations}}));
   const confirmed=p=>['available','unavailable'].includes(p.state)&&Number.isSafeInteger(p.remaining)&&p.remaining>=0&&p.remaining<=MAX_QUOTA;
   const bundles=Object.entries(BUNDLE_COMPONENTS).map(([sku,components])=>{
     const parts=Object.entries(components).map(([part,units])=>({product:products.find(p=>p.sku===part),units}));

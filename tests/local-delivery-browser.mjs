@@ -102,7 +102,7 @@ try{
     assert.match(confirmation.html,/Poziv na broj/);
    }
    assert.doesNotMatch(confirmation.html,/U prilogu je PNG/);
-   const scheduled=page.locator('[data-local-schedule-form]');
+   const scheduled=page.locator('[data-local-schedule-form]');assert.equal(await page.locator('[data-workflow-step="2"] [data-local-schedule-form]').count(),1);
    if(pickup){
     assert.equal(await scheduled.locator('[name="location"]').getAttribute('placeholder'),'Upišite tačno dogovoreno mesto u Novom Sadu');
     assert.equal(await scheduled.locator('[name="location"]').inputValue(),'');
@@ -110,7 +110,7 @@ try{
     assert.doesNotMatch(confirmation.html,/Sombor|Test adresa 12/);
    }
    await scheduled.locator('[name="date"]').fill('2099-01-01');await scheduled.locator('[name="timeWindow"]').fill('17:00–19:00');await scheduled.locator('[name="location"]').fill('Test lokacija — Novi Sad');await scheduled.locator('button[type="submit"]').click();
-   const delivered=page.locator('[data-local-delivered-form]');await delivered.waitFor();
+   const delivered=page.locator('[data-local-delivered-form]');await delivered.waitFor();assert.equal(await page.locator('[data-workflow-step="4"] [data-local-delivered-form]').count(),1);
    const before=calls.filter(c=>c.path.endsWith('/local-delivered')).length;
    await delivered.locator('button[type="submit"]').click();assert.equal(calls.filter(c=>c.path.endsWith('/local-delivered')).length,before);assert.equal((await h.get(id)).operations.paymentStatus,'unpaid');
    await delivered.locator('[name="remittanceDate"]').fill(today);await delivered.locator('[name="paymentReference"]').fill('TEST IZVOD 42 / stavka 3');await delivered.locator('[name="paymentConfirmed"]').check();

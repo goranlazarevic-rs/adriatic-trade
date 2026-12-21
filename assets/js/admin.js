@@ -186,13 +186,72 @@
     }
   }
 
+  let compactOrderSteps=false;
+  function workflowState(o,local){
+    const f=o.fiscalControl||{}, v=o.operations||{}, terminal=['rejected','cancelled'].includes(o.status),
+      shipped=o.status==='shipped', confirmed=o.status==='confirmed'||shipped,
+      scheduled=Boolean(v.localDelivery?.scheduledAt||v.localDelivery?.notifiedAt),
+      prepared=shipped||(confirmed&&(local?scheduled:v.fulfillment==='ready')),
+      fiscalReady=Boolean(f.ready), fiscalRequired=Boolean(f.required),
+      deliveryDone=shipped&&v.fulfillment==='delivered', paid=v.paymentStatus==='paid',
+      exception=['returned','failed'].includes(v.fulfillment)||v.paymentStatus==='refunded'||Boolean(f.refund),
+      finalDone=deliveryDone&&paid&&(!fiscalRequired||fiscalReady)&&!(o.notifications||[]).length&&!exception;
+    const current=terminal||finalDone?null:!confirmed?1:shipped?5:!prepared?2:fiscalRequired&&!fiscalReady?3:4;
+    const done=[confirmed,prepared,fiscalReady,shipped,finalDone];
+    return {current,terminal,exception,done, fiscalRequired, finalDone,
+      titles:['Provera i potvrda',local?'Priprema i dogovor preuzimanja / isporuke':'Priprema i dokumenti za kurira','Fiskalni račun',local?'Predaja kupcu':'Predaja kuriru','Isporuka, naplata i završna kontrola'],
+      messages:[
+        terminal?'Porudžbina je obustavljena. Sačuvana je istorija.':confirmed?'Potvrda je sačuvana.':'Proverite stavke, kupca, način isporuke, iznos i eventualno upozorenje; zatim potvrdite ili odbijte.',
+        local?'Dogovorite termin i mesto, pripremite robu i podatke za IPS.':'Pripremite robu, označite je kao spremnu i po potrebi odštampajte otpremnicu, nalepnicu i podatke za kurira.',
+        fiscalRequired?'Pri predaji izdajte račun u Minimax-u. Povežite originalni PDF, proverite podatke i potvrdite dostavljanje kupcu.':'Za stariji ili probni tok pratite prikazanu evidenciju računa.',
+        local?'Proverite priliv na račun firme, povezan fiskalni račun i dogovoreni termin; evidentirajte predaju.':'Posle povezivanja fiskalnog računa unesite kurira i broj pošiljke, pa potvrdite stvarnu predaju.',
+        exception?'Potrebna je kontrola povrata, neuspešne isporuke ili refundacije. Ne evidentirajte kao uspešno završeno.':'Proverite stvarnu isporuku, evidentirajte naplatu i referencu, proverite slanje računa; sačuvajte kopiju PDF-a u dogovorenoj OneDrive arhivi.'
+      ]};
+  }
+  function stepStatus(state,n){
+    if(state.terminal)return ['stopped','Obustavljeno'];
+    if(state.done[n-1])return ['complete','Završeno'];
+    if(state.current===n)return ['current',state.exception&&n===5?'Potrebna provera':'Sledeći korak'];
+    if(n===3&&!state.fiscalRequired)return ['optional','Prema evidenciji'];
+    if(state.current!==null&&n<state.current)return ['review','Nije evidentirano'];
+    return ['pending','Čeka prethodne korake'];
+  }
+  function workflowNavigation(state){
+    return `<nav class="order-workflow-nav" aria-label="Koraci obrade porudžbine" data-workflow-nav>
+      <div class="workflow-nav-head"><div><h3>Obrada porudžbine</h3><p role="status" data-workflow-current>${state.terminal?'Obrada obustavljena':state.finalDone?'Završne kontrole evidentirane':'Trenutno: Korak '+state.current+' — '+esc(state.titles[state.current-1])}</p></div>
+      <label class="checkbox workflow-compact"><input type="checkbox" data-workflow-compact ${compactOrderSteps?'checked':''}> Prikaži samo izabrani korak</label></div>
+      <ol>${state.titles.map((title,i)=>{const n=i+1,[cls,label]=stepStatus(state,n);return `<li><button type="button" data-workflow-go="${n}" class="workflow-nav-item workflow-${cls}" ${state.current===n?'aria-current="step"':''}><span class="workflow-num">${n}</span><span><strong>${esc(title)}</strong><small>${esc(label)}</small></span></button></li>`}).join('')}</ol><p class="workflow-instruction">Izbor koraka otvara njegov pregled; status se menja samo kada sačuvate odgovarajuću radnju.</p></nav>`;
+  }
+  function workflowSection(state,n,body){
+    const [cls,label]=stepStatus(state,n);
+    return `<section class="order-workflow-step workflow-section-${cls}" data-workflow-step="${n}" aria-labelledby="workflow-heading-${n}">
+      <div class="workflow-step-head"><h3 tabindex="-1" id="workflow-heading-${n}">Korak ${n} · ${esc(state.titles[n-1])}</h3><span class="workflow-status">${esc(label)}</span></div>
+      <p class="workflow-instruction">${esc(state.messages[n-1])}</p>${body||'<p class="muted">Kontrole ovog koraka postaju dostupne kada porudžbina bude spremna.</p>'}
+      <div class="workflow-step-footer">${n>1?`<button type="button" class="btn btn-secondary" data-workflow-go="${n-1}">Korak ${n-1} · pregled</button>`:''}${n<5?`<button type="button" class="btn btn-secondary" data-workflow-go="${n+1}">Otvori korak ${n+1}</button>`:''}</div>
+    </section>`;
+  }
+  function bindWorkflow(state){
+    const nav=detail.querySelector('[data-workflow-nav]');if(!nav)return;
+    let selected=state.current||5;
+    const update=()=>{
+      for(const panel of detail.querySelectorAll('[data-workflow-step]'))panel.hidden=compactOrderSteps&&Number(panel.dataset.workflowStep)!==selected;
+      for(const btn of nav.querySelectorAll('[data-workflow-go]'))btn.classList.toggle('workflow-selected',Number(btn.dataset.workflowGo)===selected);
+    };
+    detail.querySelectorAll('[data-workflow-go]').forEach(btn=>btn.addEventListener('click',()=>{
+      selected=Number(btn.dataset.workflowGo);update();
+      const panel=detail.querySelector('[data-workflow-step="'+selected+'"]'),heading=panel.querySelector('h3');
+      heading.focus({preventScroll:true});panel.scrollIntoView({block:'start',behavior:'auto'});
+    }));
+    nav.querySelector('[data-workflow-compact]').addEventListener('change',e=>{compactOrderSteps=e.target.checked;update();});
+    update();
+  }
   function renderDetail(o){
     const items=(o.items||[]).map(i=>`<div class="admin-item"><div><strong>${esc(i.name)}</strong><div class="muted">SKU ${esc(i.sku)}${i.detail?' · '+esc(i.detail):''}</div></div><div>${esc(i.qty)}</div><div>${esc(money(i.lineTotal))}</div></div>`).join('');
     const securityEvent=[...(o.events||[])].reverse().find(e=>e.event_type==='security_flag');
     const securityWarning=securityEvent?`<div class="admin-security-warning"><strong>⚠ Proverite porudžbinu pre potvrde</strong><span>${esc(securityEvent.note||'Automatska kontrola je označila porudžbinu za dodatnu proveru.')}</span></div>`:'';
     const events=(o.events||[]).map(e=>`<div class="admin-event ${e.event_type==='security_flag'?'admin-event-security':''}"><strong>${esc(eventTitle(e.event_type))}</strong>${e.note?`<div>${esc(eventNote(e))}</div>`:''}<time>${esc(dt(e.created_at))}</time></div>`).join('')||'<div class="muted">Nema događaja.</div>';
     const address=o.delivery.method==='Dostava na adresu'?`${o.delivery.address}, ${o.delivery.postalCode} ${o.delivery.city}`:`Paketomat · ${o.delivery.postalCode} ${o.delivery.city}`;
-    let actions='';
+    let actions='',localPreparation='';
     const pickupApproved=(o.events||[]).some(e=>e.event_type==='local_pickup_approved');
     const pickupEligible=o.status==='new'&&['Dostava na adresu','Paketomat'].includes(o.delivery.method)&&o.shipping>0&&o.operations.paymentStatus==='unpaid'&&!o.fiscalControl?.sale;
     const localDeliveryEligible=pickupEligible&&o.delivery.method==='Dostava na adresu'&&String(o.delivery.city||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase()==='novi sad'&&o.shipping>0;
@@ -213,20 +272,21 @@
       ${ipsAtHandover?'<div class="notice"><b>Fiskalizacija u Minimax-u:</b> Ako do otpreme nema uplate, izdajte jedan račun „Promet – prodaja“ pri otpremi, sa načinom plaćanja „Prenos na račun“. Ako uplata stigne pre otpreme, obradite avans u Minimax-u.</div>':''}
       ${supportedPayment?bankTransferPanel(o):''}
       ${ipsPayment?`<div class="admin-box" style="margin-top:14px"><h3>IPS QR za kupca</h3><p>${ipsAtHandover?'Pokažite QR kod kupcu pri preuzimanju i proverite priliv na računu firme pre predaje robe.':'Ako je servis dostupan, kupac dobija PNG sliku uz potvrdu. Instrukcije za uplatu na račun dostupne su i bez QR koda.'}</p><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><img data-ips-qr alt="NBS IPS QR za porudžbinu ${esc(o.id)}" style="width:220px;max-width:100%;background:#fff;border:1px solid #ddd;border-radius:10px;padding:8px"><button class="btn btn-secondary" type="button" data-download-ips>Preuzmi IPS QR</button></div></div>`:''}`:'';
-    if(o.status==='new')actions=`<div class="admin-actions"><h3>Sledeći korak</h3><p>Proverite podatke i raspoloživost robe. Potvrdom kupac automatski dobija email sa konačnim iznosom.</p>${localDeliveryEligible?`<div class="notice"><b>Adresa je u Novom Sadu.</b> Ako je adresa u užem centru i dostavljate lično, prvo odobrite besplatnu lokalnu dostavu. Ukupan iznos biće umanjen za ${esc(money(o.shipping))}.</div><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-secondary" type="button" data-local-delivery>Odobri besplatnu lokalnu dostavu</button></div>`:''}${pickupEligible?`<div class="notice">Ako ste sa kupcem dogovorili lično preuzimanje u Novom Sadu, uklonite trošak kurira (${esc(money(o.shipping))}). Adresa kupca ostaje nepromenjena.</div><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-secondary" type="button" data-local-pickup>Odobri lično preuzimanje u Novom Sadu</button></div>`:''}${localPaymentPanel}<div class="admin-action-row"><button class="btn btn-primary" type="button" data-confirm ${localApproved&&!supportedPayment?'disabled':''}>Potvrdi porudžbinu</button><button class="btn btn-danger" type="button" data-reject>Odbij porudžbinu</button></div></div>`;
-    if(o.status==='confirmed'&&localApproved){const s=o.operations?.localDelivery||{};actions=`<div class="admin-actions">${localPaymentPanel}${supportedPayment?`<h3>${pickupApproved?'Dogovor ličnog preuzimanja u Novom Sadu':'Dogovor lične isporuke'}</h3><p>Posle telefonskog/Viber dogovora unesite termin i mesto. Potvrda dogovora šalje se kupcu emailom.</p><form class="admin-ship-form" data-local-schedule-form>
+    if(o.status==='new')actions=`<div class="admin-actions"><h3>Odluka o porudžbini</h3><p>Proverite podatke i raspoloživost robe. Potvrdom kupac automatski dobija email sa konačnim iznosom.</p>${localDeliveryEligible?`<div class="notice"><b>Adresa je u Novom Sadu.</b> Ako je adresa u užem centru i dostavljate lično, prvo odobrite besplatnu lokalnu dostavu. Ukupan iznos biće umanjen za ${esc(money(o.shipping))}.</div><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-secondary" type="button" data-local-delivery>Odobri besplatnu lokalnu dostavu</button></div>`:''}${pickupEligible?`<div class="notice">Ako ste sa kupcem dogovorili lično preuzimanje u Novom Sadu, uklonite trošak kurira (${esc(money(o.shipping))}). Adresa kupca ostaje nepromenjena.</div><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-secondary" type="button" data-local-pickup>Odobri lično preuzimanje u Novom Sadu</button></div>`:''}${localPaymentPanel}<div class="admin-action-row"><button class="btn btn-primary" type="button" data-confirm ${localApproved&&!supportedPayment?'disabled':''}>Potvrdi porudžbinu</button><button class="btn btn-danger" type="button" data-reject>Odbij porudžbinu</button></div></div>`;
+    if(o.status==='confirmed'&&localApproved){const s=o.operations?.localDelivery||{};localPreparation=`<div class="admin-actions">${localPaymentPanel}${supportedPayment?`<h3>${pickupApproved?'Dogovor ličnog preuzimanja u Novom Sadu':'Dogovor lične isporuke'}</h3><p>Posle telefonskog/Viber dogovora unesite termin i mesto. Potvrda dogovora šalje se kupcu emailom.</p><form class="admin-ship-form" data-local-schedule-form>
       <div class="field"><label>Datum *</label><input name="date" type="date" value="${esc(s.date||'')}" required></div>
       <div class="field"><label>Vreme ili vremenski okvir *</label><input name="timeWindow" maxlength="80" value="${esc(s.timeWindow||'')}" placeholder="npr. 17:00–19:00" required></div>
       <div class="field wide"><label>Dogovoreno mesto *</label><textarea name="location" maxlength="300" rows="3" placeholder="${pickupApproved?'Upišite tačno dogovoreno mesto u Novom Sadu':'Tačna adresa ili prepoznatljivo mesto sastanka'}" required>${esc(s.location||(pickupApproved?'':o.delivery.address))}</textarea></div>
       <div class="wide"><button class="btn btn-primary" type="submit">${s.notifiedAt?'Izmeni termin i ponovo obavesti kupca':'Potvrdi termin i obavesti kupca'}</button></div>
-    </form>${(s.scheduledAt||s.notifiedAt)?`<div class="notice" style="margin-top:16px"><b>Sačuvan dogovor:</b> ${esc(s.date)} · ${esc(s.timeWindow)} · ${esc(s.location)}</div><form class="admin-ship-form" data-local-delivered-form>
+    </form>`:'<p>Nastavak isporuke zahteva uplatu na račun. Postojeća naplata se ne pretvara automatski u bankarski transfer.</p>'}</div>`;
+      actions=`<div class="admin-actions">${supportedPayment&&(s.scheduledAt||s.notifiedAt)?`<div class="notice" style="margin-top:16px"><b>Sačuvan dogovor:</b> ${esc(s.date)} · ${esc(s.timeWindow)} · ${esc(s.location)}</div><form class="admin-ship-form" data-local-delivered-form>
       <div class="field wide"><label>Fiskalni račun (PDF)</label><input name="receipt" type="file" accept="application/pdf,.pdf"><div class="admin-file-note">PDF do 5 MB. Ako je već povezan u evidenciji, nije potrebno ponovo ga dodavati.</div></div>
       <div class="field"><label>Datum uplate na račun *</label><input name="remittanceDate" type="date" value="${esc(o.operations.remittanceDate||'')}" ${paymentVerified?'readonly':''} required></div>
       <div class="field"><label>Referenca sa bankarskog izvoda *</label><input name="paymentReference" maxlength="160" value="${esc(o.operations.paymentReference||'')}" ${paymentVerified?'readonly':''} required></div>
       <label class="checkbox wide"><input type="checkbox" name="paymentConfirmed" value="yes" ${paymentVerified?'checked disabled':''} required><span>Proverio/la sam račun firme i uplata je evidentirana.</span></label>
       <div class="wide"><button class="btn btn-primary" type="submit">Označi kao lično isporučeno</button></div>
-    </form>`:''}`:'<p>Nastavak isporuke zahteva uplatu na račun. Postojeća naplata se ne pretvara automatski u bankarski transfer.</p>'}<div class="admin-action-row admin-action-row-secondary"><button class="btn btn-danger-outline" type="button" data-cancel>Otkaži porudžbinu</button></div></div>`}
-    if(o.status==='confirmed'&&!localApproved)actions=`<div class="admin-actions"><h3>Predaja kuriru</h3><p>Unesite podatke pošiljke. Fiskalni račun može biti dodat kao PDF i biće poslat kupcu u prilogu.</p><form class="admin-ship-form" data-ship-form>
+    </form>`:'<p>Prvo evidentirajte dogovor u koraku 2 i proverite način plaćanja.</p>'}<div class="admin-action-row admin-action-row-secondary"><button class="btn btn-danger-outline" type="button" data-cancel>Otkaži porudžbinu</button></div></div>`}
+    if(o.status==='confirmed'&&!localApproved)actions=`<div class="admin-actions"><h3>Predaja kuriru</h3><p>${o.fiscalControl?.required?'Fiskalni račun povežite u koraku 3. Ovde evidentirate kurira i predaju; fiskalni PDF se ne šalje ponovo.':'Unesite podatke pošiljke. Fiskalni račun može biti dodat kao PDF i biće poslat kupcu u prilogu.'}</p><form class="admin-ship-form" data-ship-form>
       <div class="field"><label>Kurirska služba *</label><input name="courier" placeholder="npr. D Express" required></div>
       <div class="field"><label>Broj pošiljke *</label><input name="trackingNumber" required></div>
       <div class="field wide"><label>Link za praćenje</label><input name="trackingUrl" type="url" placeholder="https://..."></div>
@@ -234,20 +294,16 @@
       <div class="wide"><button class="btn btn-primary" type="submit">Označi kao poslato i obavesti kupca</button></div>
     </form><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-danger-outline" type="button" data-cancel>Otkaži porudžbinu</button></div></div>`;
     if(o.status==='shipped')actions=`<div class="admin-actions"><h3>${o.operations?.fulfillment==='delivered'&&o.courier==='Lična dostava'?'Porudžbina je lično isporučena':'Pošiljka je poslata'}</h3><div class="admin-info">
-      ${o.courier==='Lična dostava'?`${row('Način','Lična dostava')}${row('Termin',o.operations?.localDelivery?`${o.operations.localDelivery.date} · ${o.operations.localDelivery.timeWindow}`:'—')}${row('Mesto',o.operations?.localDelivery?.location||'—')}${row('Naplata',opsLabels[o.operations?.paymentStatus]||'—')}`:`${row('Kurir',o.courier||'—')}${row('Broj pošiljke',o.trackingNumber||'—')}${o.trackingUrl?rowLink('Praćenje',o.trackingUrl,o.trackingUrl):''}`}${o.receiptFilename?`<div class="admin-action-row"><button class="btn btn-secondary" type="button" data-receipt>Preuzmi fiskalni račun</button></div>`:''}
+      ${o.courier==='Lična dostava'?`${row('Način','Lična dostava')}${row('Termin',o.operations?.localDelivery?`${o.operations.localDelivery.date} · ${o.operations.localDelivery.timeWindow}`:'—')}${row('Mesto',o.operations?.localDelivery?.location||'—')}${row('Naplata',opsLabels[o.operations?.paymentStatus]||'—')}`:`${row('Kurir',o.courier||'—')}${row('Broj pošiljke',o.trackingNumber||'—')}${o.trackingUrl?rowLink('Praćenje',o.trackingUrl,o.trackingUrl):''}`}${o.receiptFilename&&!o.fiscalControl?.required?`<div class="admin-action-row"><button class="btn btn-secondary" type="button" data-receipt>Preuzmi fiskalni račun</button></div>`:''}
     </div></div>`;
     if(o.status==='rejected')actions=`<div class="admin-actions admin-terminal-action"><h3>Porudžbina je odbijena</h3><p>${esc(lastDecisionNote(o,'rejected')||'Obaveštenje kupcu je evidentirano. Porudžbina ostaje sačuvana u evidenciji.')}</p></div>`;
     if(o.status==='cancelled')actions=`<div class="admin-actions admin-terminal-action"><h3>Porudžbina je otkazana</h3><p>${esc(lastDecisionNote(o,'cancelled')||'Obaveštenje kupcu je evidentirano. Porudžbina ostaje sačuvana u evidenciji.')}</p></div>`;
 
-    detail.innerHTML=`<div class="admin-detail-head"><div><span class="eyebrow">Porudžbina</span><h2>${esc(o.id)}</h2></div>${chip(o.status)}</div>
-    <div class="admin-detail-body">
-      ${securityWarning}
-      ${(o.notifications||[]).length?`<div class="notice"><b>Slanje emaila nije potvrđeno.</b><p>Izmena porudžbine je sačuvana. ${(o.notifications||[]).some(n=>n.status==='attention')?'Potrebna je provera email servisa; ne ponavljajte izmenu porudžbine.':'Slanje će se automatski ponoviti.'}</p><button class="btn btn-secondary" type="button" data-email-retry>Proveri i ponovi slanje</button></div>`:''}
-      <div class="admin-detail-grid"><div class="admin-box"><h3>Kupac</h3><div class="admin-info">${row('Ime',o.customer.firstName+' '+o.customer.lastName)}${rowLink('Email','mailto:'+o.customer.email,o.customer.email)}${rowLink('Telefon','tel:'+o.customer.phone.replace(/\s+/g,''),o.customer.phone)}</div></div>
+    const customerSummary=`<div class="admin-detail-grid"><div class="admin-box"><h3>Kupac</h3><div class="admin-info">${row('Ime',o.customer.firstName+' '+o.customer.lastName)}${rowLink('Email','mailto:'+o.customer.email,o.customer.email)}${rowLink('Telefon','tel:'+o.customer.phone.replace(/\s+/g,''),o.customer.phone)}</div></div>
       <div class="admin-box"><h3>Isporuka</h3><div class="admin-info">${row('Način',pickupApproved?'Lično preuzimanje u Novom Sadu':o.delivery.method)}${row(pickupApproved?'Izvorna adresa / lokacija kupca':'Adresa',address)}${pickupApproved?row('Mesto preuzimanja',o.operations?.localDelivery?.location||'Dogovoriti u Novom Sadu'):''}${row('Napomena',o.delivery.note||'—')}${row('Plaćanje',o.payment||'Pouzećem')}${row('Izvor porudžbine',attributionLabel(o))}${o.attribution?.campaign?row('Kampanja',o.attribution.campaign):''}</div></div></div>
       <div class="admin-items"><div class="admin-item admin-item-head"><div>Proizvod</div><div>Kol.</div><div>Iznos</div></div>${items}</div>
-      <div class="admin-totals"><div class="admin-total-row"><span>Vrednost robe</span><strong>${esc(money(o.goodsTotal))}</strong></div><div class="admin-total-row"><span>Dostava</span><strong>${o.shipping===0?'Besplatna':esc(money(o.shipping))}</strong></div><div class="admin-total-row final"><span>Ukupno</span><span>${esc(money(o.total))}</span></div></div>
-      <section class="admin-box">
+      <div class="admin-totals"><div class="admin-total-row"><span>Vrednost robe</span><strong>${esc(money(o.goodsTotal))}</strong></div><div class="admin-total-row"><span>Dostava</span><strong>${o.shipping===0?'Besplatna':esc(money(o.shipping))}</strong></div><div class="admin-total-row final"><span>Ukupno</span><span>${esc(money(o.total))}</span></div></div>`;
+    const dispatchPanel=`<section class="admin-box">
         <h3>Otpremnica</h3>
         <div class="admin-ship-form">
           <label class="field wide">Mesto otpreme <input type="text" value="${esc(DISPATCH_ORIGIN)}" maxlength="160" data-dispatch-origin></label>
@@ -257,15 +313,29 @@
           <div class="wide admin-action-row"><button class="btn btn-secondary" type="button" data-dispatch-note>Štampaj otpremnicu</button>${courierPrintEligible?'<button class="btn btn-secondary" type="button" data-courier-handover>Štampaj podatke za kurirsku službu</button>':''}</div>
           ${courierPrintEligible?'<p class="wide">Podaci za kurira mogu se štampati pre izdavanja računa. Štampa ne menja status porudžbine i ne prijavljuje pošiljku.</p>':''}
         </div>
-      </section>
-      ${o.minimax?.enabled?'<section class="admin-box" data-minimax-panel aria-live="polite"><h3>Minimax · probni nacrt</h3><p>Učitavanje pregleda…</p></section>':''}
-      ${o.minimax?.enabled?'':fiscalPanel(o)}
-      ${o.minimax?.enabled?'':actions}
-      ${o.minimax?.enabled?'':operationsForm(o)}
-      <div class="admin-events"><div class="admin-box"><h3>Istorija</h3>${events}</div></div>
+      </section>`;
+    const state=workflowState(o,localApproved||o.courier==='Lična dostava'),terminal=state.terminal;
+    const opsPanel=o.minimax?.enabled?'':operationsForm(o);
+    const fiscalContent=o.minimax?.enabled?'<section class="admin-box" data-minimax-panel aria-live="polite"><h3>Minimax · probni nacrt</h3><p>Učitavanje pregleda…</p></section>':fiscalPanel(o);
+    const archiveNote=o.fiscalControl?.required&&o.receiptFilename?`<div class="notice"><b>Original u arhivi webshopa.</b> Preuzmite ga i sačuvajte kopiju u dogovorenom OneDrive folderu. Panel ne može potvrditi čuvanje na vašem računaru niti OneDrive sinhronizaciju.<div class="admin-action-row"><button class="btn btn-secondary" type="button" data-receipt>Preuzmi fiskalni račun</button></div></div>`:'';
+    const history=`<div class="admin-events"><div class="admin-box"><h3>Istorija</h3>${events}</div></div>`;
+    const step1=customerSummary+(o.status==='new'&&!o.minimax?.enabled?actions+opsPanel:'')+(terminal?actions:'');
+    const step2=(terminal?'':dispatchPanel)+localPreparation+(o.status==='confirmed'&&!o.minimax?.enabled?opsPanel:'');
+    const step4=o.minimax?.enabled||o.status==='new'||terminal?'':actions;
+    const step5=(o.status==='shipped'||terminal?opsPanel:'')+history;
+    detail.innerHTML=`<div class="admin-detail-head"><div><span class="eyebrow">Porudžbina</span><h2>${esc(o.id)}</h2></div>${chip(o.status)}</div>
+    <div class="admin-detail-body">
+      ${securityWarning}
+      ${(o.notifications||[]).length?`<div class="notice"><b>Slanje emaila nije potvrđeno.</b><p>Izmena porudžbine je sačuvana. ${(o.notifications||[]).some(n=>n.status==='attention')?'Potrebna je provera email servisa; ne ponavljajte izmenu porudžbine.':'Slanje će se automatski ponoviti.'}</p><button class="btn btn-secondary" type="button" data-email-retry>Proveri i ponovi slanje</button></div>`:''}
+      ${o.minimax?.enabled?customerSummary+dispatchPanel+fiscalContent+history:workflowNavigation(state)+
+        workflowSection(state,1,step1)+workflowSection(state,2,step2)+
+        workflowSection(state,3,fiscalContent+archiveNote)+workflowSection(state,4,step4)+workflowSection(state,5,step5)}
     </div>`;
 
     if(o.minimax?.enabled)loadMinimaxPreview(o);
+    else bindWorkflow(state);
+    // A read-only refresh; never debit quota during confirmation or handover.
+    availability?.load({automatic:true});
     bindMinimaxSalePanel(o);
     if(o.fiscalControl?.required){
       if(o.fiscalControl.sale)for(const button of detail.querySelectorAll('[data-local-payment]'))button.disabled=true;
@@ -298,7 +368,7 @@
     detail.querySelector('[data-ship-form]')?.addEventListener('submit',e=>shipOrder(e,o.id));
     detail.querySelector('[data-local-schedule-form]')?.addEventListener('submit',e=>saveLocalSchedule(e,o.id));
     detail.querySelector('[data-local-delivered-form]')?.addEventListener('submit',e=>finishLocalDelivery(e,o.id));
-    detail.querySelector('[data-receipt]')?.addEventListener('click',()=>downloadReceipt(o.id,o.receiptFilename));
+    detail.querySelectorAll('[data-receipt]').forEach(btn=>btn.addEventListener('click',()=>downloadReceipt(o.id,o.receiptFilename)));
   }
 
   function minimaxSalePanel(o,draft){
@@ -670,7 +740,7 @@
       ${select('riskReview','Provera porudžbine',['pending','approved','rejected'])}
       <div class="field wide"><label>Interna beleška<textarea name="internalNote" maxlength="2000" rows="3">${esc(v.internalNote||'')}</textarea></label><small>Vidljivo samo administratoru.</small></div>
       <div class="wide"><h3>Fiskalizacija</h3><p>Priprema za integraciju. Ovde se evidentira račun iz fiskalnog sistema; unos broja ne izdaje niti proverava račun.</p></div>
-      ${o.fiscalControl?.required?'<div class="wide">Fiskalni dokumenti se povezuju kroz odeljak Fiskalni račun iznad.</div>':`${field('fiscalProvider','Fiskalni sistem')}${field('fiscalNumber','Broj fiskalnog računa')}${field('fiscalReference','Referenca izvornog računa / refundacije')}`}
+      ${o.fiscalControl?.required?'<div class="wide">Fiskalni dokumenti se povezuju kroz korak 3 · Fiskalni račun.</div>':`${field('fiscalProvider','Fiskalni sistem')}${field('fiscalNumber','Broj fiskalnog računa')}${field('fiscalReference','Referenca izvornog računa / refundacije')}`}
       <div class="field wide"><label>Razlog izmene *<input name="reason" required maxlength="500"></label></div>
       <div class="wide"><button class="btn btn-primary" type="submit">Sačuvaj evidenciju</button></div>
     </form>${(o.events||[]).some(e=>e.event_type==='local_pickup_approved')?'':'<h3>Nalepnica za paket</h3><label>Format <select data-label-size><option value="100x150">100 × 150 mm</option><option value="80x100">80 × 100 mm</option></select></label> <button class="btn btn-secondary" type="button" data-print-label>Štampaj adresnu nalepnicu</button><p>Adresna nalepnica. Kurirska nalepnica sa barkodom biće dostupna nakon povezivanja kurira.</p>'}</div>`;
@@ -798,7 +868,9 @@
   inquiryFilter.addEventListener('change',renderInquiries);
   loginForm.addEventListener('submit',async e=>{e.preventDefault();token=tokenInput.value.trim();if(!token)return;sessionStorage.setItem(KEY,token);showApp();await loadPanel()});
   logout.addEventListener('click',()=>{sessionStorage.removeItem(KEY);token='';selectedId='';tokenInput.value='';showLogin()});
-  refresh.addEventListener('click',()=>loadOrders());
+  refresh.addEventListener('click',()=>{loadOrders();availability?.load({automatic:true});});
+  // Refresh the small admin-only snapshot while the operator is on this page.
+  setInterval(()=>{if(token&&document.visibilityState==='visible')availability?.load({automatic:true});},60000);
   filter.addEventListener('change',()=>loadOrders());
   search.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>loadOrders(),350)});
 

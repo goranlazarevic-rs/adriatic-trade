@@ -24,7 +24,20 @@ try{for(const width of [1440,390,320]){
     }
     return route.fulfill({status:response.status,headers:{...Object.fromEntries(response.headers),'Access-Control-Allow-Origin':'*'},body:Buffer.from(await response.arrayBuffer())});});
   await page.addInitScript(()=>sessionStorage.setItem('at_admin_token','synthetic-admin-token-for-tests-only'));await page.goto(`http://127.0.0.1:${server.address().port}/admin.html`);
-  await page.locator('[data-confirm]').click();const fiscal=page.locator('[data-fiscal-form]');await fiscal.waitFor();const shipping=page.locator('[data-ship-form]');assert.equal(await shipping.locator('button[type="submit"]').isDisabled(),true);
+  await page.locator('[data-confirm]').waitFor();
+  const nav=page.locator('[data-workflow-nav]');
+  assert.equal(await nav.locator('[data-workflow-go]').count(),5);
+  assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'1');
+  await nav.locator('[data-workflow-compact]').check();
+  await nav.locator('[data-workflow-go="3"]').click();
+  assert.equal(await page.locator('[data-workflow-step]:visible').count(),1);
+  assert.equal(await page.locator('[data-workflow-step="3"]').isVisible(),true);
+  assert.equal((await h.get(id)).status,'new');
+  await nav.locator('[data-workflow-go="1"]').click();
+  await nav.locator('[data-workflow-compact]').uncheck();
+  await page.locator('[data-confirm]').click();const fiscal=page.locator('[data-fiscal-form]');await fiscal.waitFor();assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'2');
+  assert.equal(await page.locator('[data-workflow-step="3"] [data-fiscal-form]').count(),1);
+  const shipping=page.locator('[data-ship-form]');assert.equal(await shipping.locator('button[type="submit"]').isDisabled(),true);
   assert.equal(await page.locator('[data-fiscal-invoice-rows] tbody tr').count(),2);assert.match(await page.locator('[data-fiscal-invoice-rows]').textContent(),/299,00 RSD/);
   if(width===1440){
     const before=h.state.emails.length;await fiscal.locator('[data-fiscal-import]').click();
@@ -69,6 +82,9 @@ try{for(const width of [1440,390,320]){
   assert.equal((await h.get(id)).status,'confirmed');assert.equal(h.state.emails.filter(e=>e.subject.startsWith('Fiskalni')).length,2,'One failed attempt and one same-key retry');
   if(process.env.QA_SCREENSHOT_DIR){fs.mkdirSync(process.env.QA_SCREENSHOT_DIR,{recursive:true});await page.locator('[data-admin-detail]').screenshot({path:process.env.QA_SCREENSHOT_DIR+'/first-sale-'+width+'.png'});}
   await shipping.locator('[name="courier"]').fill('Synthetic courier');await shipping.locator('[name="trackingNumber"]').fill('SYNTHETIC-903');await shipping.locator('button[type="submit"]').click();await page.getByRole('heading',{name:'Pošiljka je poslata'}).waitFor();
-  assert.equal((await h.get(id)).status,'shipped');assert.equal(h.state.emails.at(-1).attachments,undefined);assert.deepEqual(errors,[]);assert.ok(await page.locator('body').evaluate(el=>el.scrollWidth<=innerWidth+1));
+  assert.equal((await h.get(id)).status,'shipped');
+  assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'5');
+  assert.equal(await page.locator('[data-workflow-step="3"] [data-receipt]').count(),1);
+  assert.equal(await page.locator('[data-receipt]').count(),1);assert.equal(h.state.emails.at(-1).attachments,undefined);assert.deepEqual(errors,[]);assert.ok(await page.locator('body').evaluate(el=>el.scrollWidth<=innerWidth+1));
   await page.close();console.log(`PASS first-sale browser ${width}px: confirm -> original fiscal PDF -> blocked pending email -> retry -> manual courier handoff; no overflow or page errors`);
 }}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

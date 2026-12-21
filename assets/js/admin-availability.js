@@ -21,8 +21,11 @@ function createAvailabilityController({api,esc,dt,staging=false}) {
       <button class="btn ${snapshot.mode==='open'?'btn-danger':'btn-secondary'}" type="button" data-intake-action="${snapshot.mode==='open'?'pause':'open'}" ${snapshot.mode!=='open'&&!snapshot.canOpen?'disabled':''}>${staging?(snapshot.mode==='open'?'Pauziraj probni prijem':'Pripremi otvaranje probnog prijema'):(snapshot.mode==='open'?'Pauziraj prodaju':'Pripremi otvaranje prodaje')}</button></div>
       ${snapshot.mode!=='open'&&!snapshot.canOpen?'<p>Za otvaranje prvo potvrdite svih pet kvota (i nule), uz bar jedan raspoloživ proizvod.</p>':''}
       <div class="availability-products">${snapshot.products.map(p=>`<article class="availability-product"><h3>${esc(p.name)}</h3><p>SKU <strong>${esc(p.sku)}</strong></p>
-        <p><strong>${esc(number(p.remaining))}</strong>${p.remaining===null?'':' · '+esc(stateLabel[p.state]||'Nije potvrđeno')}</p><p class="muted">Poslednja promena: ${esc(dt(p.updatedAt))}</p>
+        <p class="availability-free"><span>Slobodno za prodaju</span><strong>${esc(number(p.remaining))}</strong>${p.remaining===null?'':' · '+esc(stateLabel[p.state]||'Nije potvrđeno')}</p>
+        ${p.allocation?`<dl class="availability-allocation"><div><dt>Rezervisano (primljeno / potvrđeno)</dt><dd>${esc(number(p.allocation.reserved))}</dd></div><div><dt>Otpremljeno, čeka potvrdu prijema</dt><dd>${esc(number(p.allocation.dispatched))}</dd></div><div><dt>Isporučeno</dt><dd>${p.allocation.deliveryStatusKnown?esc(number(p.allocation.delivered)):'Nema evidencije'}</dd></div><div class="${p.allocation.review?'allocation-review':''}"><dt>Za usaglašavanje*</dt><dd>${esc(number(p.allocation.review))}</dd></div></dl>`:'<p>Pregled rezervacija još nije dostupan.</p>'}
+        <p class="muted">Poslednja promena kvote: ${esc(dt(p.updatedAt))}</p>
         <button class="btn btn-secondary" type="button" data-quota-sku="${esc(p.sku)}">Izmeni kvotu</button></article>`).join('')}</div>
+      <p class="muted">* Odbijene, otkazane, vraćene ili neuspešne porudžbine i rezervacije bez porudžbine. Količine za usaglašavanje ne vraćaju se automatski u slobodnu kvotu. Pregled obuhvata sve evidentirane rezervacije, uključujući sastavne artikle paketa; ručne korekcije kvote nisu deo istorije rezervacija. Ovo nije stanje u Minimax-u.</p>
       <div data-availability-editor></div>
       <details class="availability-bundles"><summary>Paketi — zajedničke kvote</summary><p>Prikaz je za svaki paket zasebno. Količine paketa se ne sabiraju i ne podešavaju posebno.</p>
         ${snapshot.bundles.map(b=>`<p><strong>${esc(b.name)} · ${esc(number(b.remaining))}</strong><br>${Object.entries(b.components).map(([sku,qty])=>esc(sku)+' × '+esc(qty)).join(' + ')}</p>`).join('')}</details>
@@ -31,14 +34,18 @@ function createAvailabilityController({api,esc,dt,staging=false}) {
     content.querySelectorAll('[data-quota-sku]').forEach(btn=>btn.addEventListener('click',()=>edit('quantity',btn.dataset.quotaSku)));
     content.querySelector('[data-intake-action]').addEventListener('click',e=>edit(e.currentTarget.dataset.intakeAction));
   }
-  async function load(){
-    if(busy||pending)return;
-    const current=++generation;busy=true;snapshot=null;content.innerHTML='';refresh.disabled=true;text('Učitavanje dostupnosti...');
+  async function load({automatic=false}={}){
+    // Never discard an operator's in-progress quota edit or uncertain write.
+    if(busy||pending||(automatic&&content.querySelector('[data-availability-editor]')?.children.length))return;
+    const current=++generation;busy=true;
+    const expanded=automatic?[...content.querySelectorAll('details')].filter(x=>x.open).map(x=>x.className):[];
+    if(!automatic){snapshot=null;content.innerHTML='';}
+    refresh.disabled=true;text('Učitavanje dostupnosti...');
     try{
       const data=await api('/admin/availability',{cache:'no-store'});
       if(current!==generation)return;
       if(data.ok!==true||!Number.isSafeInteger(data.revision)||!['open','paused'].includes(data.mode)||data.products?.length!==5||!Array.isArray(data.bundles)||!Array.isArray(data.history))throw Error('Neispravan pregled dostupnosti.');
-      snapshot=data;render();text('Osveženo: '+dt(Date.now())+'. Pre svake korekcije proverite preostalu slobodnu robu.');
+      snapshot=data;render();for(const el of content.querySelectorAll('details'))if(expanded.includes(el.className))el.open=true;text('Osveženo: '+dt(Date.now())+'. Pre svake korekcije proverite preostalu slobodnu robu.');
     }catch(error){if(current===generation){snapshot=null;content.innerHTML='';text('Dostupnost nije učitana. '+error.message+' Koristite „Osveži dostupnost“.');}}
     finally{if(current===generation){busy=false;refresh.disabled=false;}}
   }
