@@ -202,7 +202,7 @@
       titles:['Provera i potvrda',local?'Priprema i dogovor preuzimanja / isporuke':'Priprema i dokumenti za kurira','Fiskalni račun',local?'Predaja kupcu':'Predaja kuriru','Isporuka, naplata i završna kontrola'],
       messages:[
         terminal?'Porudžbina je obustavljena. Sačuvana je istorija.':confirmed?'Potvrda je sačuvana.':'Proverite stavke, kupca, način isporuke, iznos i eventualno upozorenje; zatim potvrdite ili odbijte.',
-        local?'Dogovorite termin i mesto, pripremite robu i podatke za IPS.':'Pripremite robu, označite je kao spremnu i po potrebi odštampajte otpremnicu, nalepnicu i podatke za kurira.',
+        local?'Dogovorite termin i mesto, pripremite robu i podatke za IPS.':'Pripremite robu i po potrebi odštampajte dokumente. U Operativnoj evidenciji izaberite Isporuka → Spremna za slanje, unesite razlog i kliknite Sačuvaj evidenciju.',
         fiscalRequired?'Pri predaji izdajte račun u Minimax-u. Povežite originalni PDF, proverite podatke i potvrdite dostavljanje kupcu.':'Za stariji ili probni tok pratite prikazanu evidenciju računa.',
         local?'Proverite priliv na račun firme, povezan fiskalni račun i dogovoreni termin; evidentirajte predaju.':'Posle povezivanja fiskalnog računa unesite kurira i broj pošiljke, pa potvrdite stvarnu predaju.',
         exception?'Potrebna je kontrola povrata, neuspešne isporuke ili refundacije. Ne evidentirajte kao uspešno završeno.':'Proverite stvarnu isporuku, evidentirajte naplatu i referencu, proverite slanje računa; sačuvajte kopiju PDF-a u dogovorenoj OneDrive arhivi.'
@@ -329,7 +329,7 @@
       ${(o.notifications||[]).length?`<div class="notice"><b>Slanje emaila nije potvrđeno.</b><p>Izmena porudžbine je sačuvana. ${(o.notifications||[]).some(n=>n.status==='attention')?'Potrebna je provera email servisa; ne ponavljajte izmenu porudžbine.':'Slanje će se automatski ponoviti.'}</p><button class="btn btn-secondary" type="button" data-email-retry>Proveri i ponovi slanje</button></div>`:''}
       ${o.minimax?.enabled?customerSummary+dispatchPanel+fiscalContent+history:workflowNavigation(state)+
         workflowSection(state,1,step1)+workflowSection(state,2,step2)+
-        workflowSection(state,3,fiscalContent+archiveNote)+workflowSection(state,4,step4)+workflowSection(state,5,step5)}
+        workflowSection(state,3,archiveNote+fiscalContent)+workflowSection(state,4,step4)+workflowSection(state,5,step5)}
     </div>`;
 
     if(o.minimax?.enabled)loadMinimaxPreview(o);

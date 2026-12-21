@@ -184,10 +184,10 @@ regression('admin renders bank choices, fallback details, verification inputs an
   const h=harness(),id=await h.add(undefined,{status:'confirmed',operations:{localDelivery:{...schedule,notifiedAt:'2026-10-10'}}}),o=await h.get(id);
   const ui=fs.readFileSync('assets/js/admin.js','utf8');
   const detail={innerHTML:'',querySelector(){return null;},querySelectorAll(){return [];}};
-  const ctx=vm.createContext({detail,Intl,Date,esc:v=>String(v??'').replaceAll('<','&lt;'),money:v=>`${v} RSD`,dt:v=>v,chip:()=>'',opsLabels:{}});
+  const ctx=vm.createContext({detail,availability:null,Intl,Date,esc:v=>String(v??'').replaceAll('<','&lt;'),money:v=>`${v} RSD`,dt:v=>v,chip:()=>'',opsLabels:{}});
   const paymentConstants=ui.slice(ui.indexOf('  const LOCAL_IPS_AT_HANDOVER='),ui.indexOf('  const login='));
-  vm.runInContext(paymentConstants+ui.slice(ui.indexOf('  const attributionLabels='),ui.indexOf('  function renderMarketingSummary('))+ui.slice(ui.indexOf('  function renderDetail('),ui.indexOf('  function lastDecisionNote('))+ui.slice(ui.indexOf('  function hasVerifiedBankPayment('),ui.indexOf('  function printLabel(')),ctx);
-  ctx.renderDetail(o);assert.match(detail.innerHTML,/Nepoznat izvor/);assert.match(detail.innerHTML,/data-local-payment="ips"/);assert.match(detail.innerHTML,/data-local-payment="bank_transfer"/);assert.doesNotMatch(detail.innerHTML,/data-local-payment="cash"|Gotovina/);assert.match(detail.innerHTML,/265201031001135831/);assert.match(detail.innerHTML,/name="paymentReference"/);assert.match(detail.innerHTML,/name="remittanceDate"/);assert.doesNotMatch(detail.innerHTML,/paymentConfirmed[^>]*disabled/);
+  vm.runInContext(paymentConstants+ui.slice(ui.indexOf('  const attributionLabels='),ui.indexOf('  function renderMarketingSummary('))+ui.slice(ui.indexOf('  let compactOrderSteps='),ui.indexOf('  function lastDecisionNote('))+ui.slice(ui.indexOf('  function hasVerifiedBankPayment('),ui.indexOf('  function printLabel(')),ctx);
+  ctx.renderDetail(o);assert.match(detail.innerHTML,/Korak 1 · Provera i potvrda/);assert.match(detail.innerHTML,/Korak 5 · Isporuka, naplata i završna kontrola/);assert.match(detail.innerHTML,/Nepoznat izvor/);assert.match(detail.innerHTML,/data-local-payment="ips"/);assert.match(detail.innerHTML,/data-local-payment="bank_transfer"/);assert.doesNotMatch(detail.innerHTML,/data-local-payment="cash"|Gotovina/);assert.match(detail.innerHTML,/265201031001135831/);assert.match(detail.innerHTML,/name="paymentReference"/);assert.match(detail.innerHTML,/name="remittanceDate"/);assert.doesNotMatch(detail.innerHTML,/paymentConfirmed[^>]*disabled/);
   assert.equal(ctx.cashOnDeliveryAmount(o),0);assert.equal(ctx.cashOnDeliveryAmount({...o,payment:'Pouzećem'}),598);
   ctx.renderDetail({...o,payment:cash});assert.match(detail.innerHTML,/Lična dostava — gotovina/);assert.doesNotMatch(detail.innerHTML,/data-local-delivered-form/);
 });
@@ -259,3 +259,4 @@ regression('confirmation cannot revive a rejected order or overwrite a concurren
   const o=await h.get(id);assert.equal(o.status,change==='rejected'?'rejected':'new');assert.equal(o.events.filter(x=>x.event_type==='confirmed').length,0);if(change==='bank')assert.equal(o.payment,bank);
  }
 });
+
