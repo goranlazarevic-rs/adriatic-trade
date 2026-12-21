@@ -2603,13 +2603,19 @@ async function mmReadBody(request) {
   mmDemand(request.body,'INVALID_REQUEST'); const reader=request.body.getReader(),decoder=new TextDecoder();let size=0,text='';
   try {while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;mmDemand(size<=8192,'REQUEST_TOO_LARGE');text+=decoder.decode(part.value,{stream:true});}text+=decoder.decode();return JSON.parse(text);} catch {throw new Error('INVALID_REQUEST');} finally {await reader.cancel().catch(()=>{});}
 }
-async function mmRequest(url,options,limit=2000000) {
+async function mmRequest(url,options,limit) {
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),15000);
   try {
     const response=await fetch(url,{...options,redirect:'manual',signal:abort.signal});
     if(!response.ok)throw Object.assign(new Error('MINIMAX_HTTP_ERROR'),{upstreamStatus:response.status});
-    const reader=response.body?.getReader(),decoder=new TextDecoder();let text='',size=0;
-    if(reader){try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;mmDemand(size<limit,'MINIMAX_INVALID_RESPONSE');text+=decoder.decode(part.value,{stream:true});}text+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}}
+    // Preserve the established transport for all non-fiscal requests. Only the
+    // fiscal import opts into the larger, bounded streaming response.
+    let text;
+    if(limit===undefined){text=await response.text();mmDemand(text.length<2000000,'MINIMAX_INVALID_RESPONSE');}
+    else{
+      const reader=response.body?.getReader(),decoder=new TextDecoder();let size=0;text='';
+      if(reader){try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;mmDemand(size<limit,'MINIMAX_INVALID_RESPONSE');text+=decoder.decode(part.value,{stream:true});}text+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}}
+    }
     return {status:response.status,headers:response.headers,text};
   } catch(error) {
     const safe=new Error(['MINIMAX_HTTP_ERROR','MINIMAX_INVALID_RESPONSE'].includes(error.message)?error.message:abort.signal.aborted?'MINIMAX_TIMEOUT':'MINIMAX_NETWORK_ERROR');
