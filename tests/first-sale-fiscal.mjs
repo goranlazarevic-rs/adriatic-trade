@@ -97,7 +97,7 @@ test('local paid delivery uses the same fiscal gate and keeps payment checks',as
   const h=await firstSaleHarness(true);await record(h,await fiscalForm(h));assert.equal((await h.delivered(h.id,{})).status,409);assert.equal((await h.delivered(h.id,proof)).status,200);
   assert.equal((await h.get(h.id)).operations.paymentStatus,'paid');
 });
-for(const pickup of [false,true])test('IPS at handover keeps payment instructions private until delivery and requires one saved sale'+(pickup?' — Sombor pickup':''),async()=>{
+for(const pickup of [false,true])test('IPS at handover sends QR with scheduled pickup, never requests advance payment, and requires one saved sale'+(pickup?' — Sombor pickup':''),async()=>{
   const h=harness();h.ctx.env.FIRST_SALE_MODE='manual-minimax';
   h.id=await h.add(undefined,{local:false});
   if(pickup){h.ctx.env.WEBSHOP_ADVANCE_DISABLED='yes';h.sql.prepare("UPDATE orders SET city='Sombor',postal_code='25000',address='Test 12' WHERE id=?").run(h.id);}
@@ -112,16 +112,23 @@ for(const pickup of [false,true])test('IPS at handover keeps payment instruction
   assert.equal((await h.call(h.id,'local-schedule',schedule)).status,200);
   assert.equal(h.state.emails.length,2);
   assert.equal(h.state.emails[0].attachments.length,2);
-  assert.equal(h.state.qrRequests.length,0);
-  for(const email of h.state.emails){
-    assert.match(email.html,/IPS QR kodom pri preuzimanju/);
-    assert.doesNotMatch(email.html,/265201031001135831|Poziv na broj/);
-  }
+  assert.match(h.state.emails[0].html,/IPS QR kodom pri preuzimanju/);
+  assert.doesNotMatch(h.state.emails[0].html,/265201031001135831|Poziv na broj/);
+  const scheduled=h.state.emails[1];
+  assert.equal(h.state.qrRequests.length,1);
+  assert.equal(scheduled.attachments.length,1);
+  assert.equal(scheduled.attachments[0].filename,`IPS-${h.id}.png`);
+  assert.equal(scheduled.attachments[0].content,Buffer.from([137,80,78,71,13,10,26,10,0]).toString('base64'));
+  assert.match(scheduled.html,/Uplatu izvršite prilikom preuzimanja robe, a ne unapred/);
+  assert.match(scheduled.html,/U prilogu je PNG slika NBS IPS QR koda/);
+  assert.match(scheduled.html,/265201031001135831|Poziv na broj/);
+  assert.match(scheduled.html,/Iznos za plaćanje: 598,00 RSD/);
+  assert.equal(h.state.qrRequests[0].I,'RSD598,00');
 
   const qrResponse=await h.call(h.id,'ips-qr');
   assert.equal(qrResponse.status,200);
   assert.equal(qrResponse.headers.get('Content-Type'),'image/png');
-  assert.equal(h.state.qrRequests[0].I,'RSD598,00');
+  assert.deepEqual(h.state.qrRequests[1],h.state.qrRequests[0]);
   assert.equal((await h.delivered(h.id,proof)).status,409);
   const missingCheck=await fiscalForm(h);
   missingCheck.delete('advanceResolved');

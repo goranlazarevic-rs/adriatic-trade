@@ -260,3 +260,75 @@ regression('confirmation cannot revive a rejected order or overwrite a concurren
  }
 });
 
+
+async function handoverOrder({paymentStatus='unpaid'}={}){
+  const h=harness(),id=await h.add();
+  assert.equal((await h.call(id,'local-payment',{method:'ips_at_handover'})).status,200);
+  assert.equal((await h.call(id,'confirm',{})).status,200);
+  if(paymentStatus==='paid')assert.equal((await h.operations(id,{paymentStatus:'paid',...proof})).status,200);
+  assert.equal((await h.get(id)).operations.paymentStatus,paymentStatus);
+  return {h,id};
+}
+regression('handover schedule persists a single QR email and retries exact attachment, never requests advance payment',async()=>{
+  const {h,id}=await handoverOrder();
+  assert.equal(h.state.qrRequests.length,0);
+  assert.equal(h.state.emails[0].attachments.length,2);
+  h.state.email='error';
+  const r=await h.call(id,'local-schedule',schedule);assert.equal(r.status,200);assert.equal((await r.json()).emailPending,true);
+  const email=h.state.emails.at(-1),key=h.state.emailKeys.at(-1);
+  assert.equal(email.attachments.length,1);assert.equal(email.attachments[0].content,Buffer.from(png).toString('base64'));
+  assert.match(email.html,/Uplatu izvršite prilikom preuzimanja robe, a ne unapred/);
+  assert.match(email.html,/Iznos za plaćanje: 598,00 RSD/);
+  assert.match(email.html,/U prilogu je PNG/);
+  assert.equal(h.state.qrRequests.length,1);
+  const fields=h.state.qrRequests[0],before=await h.get(id);
+  assert.equal(fields.I,'RSD598,00');assert.equal(fields.RO,before.bankTransfer.model+before.bankTransfer.reference);
+  assert.equal(before.operations.paymentStatus,'unpaid');
+  assert.equal(before.status,'confirmed');
+  assert.equal(before.operations.localDelivery.location,schedule.location);
+  assert.match(before.events.find(e=>e.event_type==='local_delivery_scheduled').note,/IPS QR za plaćanje pri preuzimanju je priložen/);
+  h.state.email='ok';
+  assert.equal((await h.call(id,'local-schedule',schedule)).status,200);
+  assert.equal(h.state.emailKeys.at(-1),key);assert.deepEqual(h.state.emails.at(-1),email);
+  assert.equal(h.state.qrRequests.length,1,'retry never regenerates the payment QR');
+  assert.equal((await h.call(id,'local-schedule',schedule)).status,200);assert.equal(h.state.emails.length,3);
+  assert.equal((await h.get(id)).events.filter(e=>e.event_type==='local_delivery_scheduled').length,1);
+});
+for(const mode of ['error','throw','timeout','wrong-type','bad-png'])regression(`handover schedule QR ${mode}: sends truthful confirmation without attachment`,async()=>{
+  const {h,id}=await handoverOrder();h.state.qr=mode;
+  assert.equal((await h.call(id,'local-schedule',schedule)).status,200);
+  const email=h.state.emails.at(-1);
+  assert.equal(email.attachments,undefined);assert.equal(h.state.qrRequests.length,1);
+  assert.match(email.html,/IPS QR trenutno nije dostupan u prilogu/);assert.match(email.html,/a ne unapred/);
+  assert.doesNotMatch(email.html,/U prilogu je PNG/);
+  const o=await h.get(id);assert.equal(o.operations.paymentStatus,'unpaid');assert.ok(o.operations.localDelivery.notifiedAt);
+  assert.match(o.events.find(e=>e.event_type==='local_delivery_scheduled').note,/bez QR priloga/);
+});
+regression('rescheduling paid handover order does not ask customer to pay twice',async()=>{
+  const {h,id}=await handoverOrder({paymentStatus:'paid'});
+  assert.equal((await h.call(id,'local-schedule',schedule)).status,200);
+  const email=h.state.emails.at(-1);assert.equal(email.attachments,undefined);assert.equal(h.state.qrRequests.length,0);
+  assert.match(email.html,/Nemojte ponavljati uplatu/);assert.doesNotMatch(email.html,/Uplatu izvršite|Iznos za plaćanje/);
+  assert.equal((await h.get(id)).operations.paymentStatus,'paid');
+});
+regression('handover schedule rejects concurrent changes in amount, payment or recipient before sending QR',async()=>{
+  for(const [sql,expected] of [
+    ["UPDATE orders SET total=599 WHERE id=?",'changed total'],
+    ["UPDATE orders SET customer_email='changed@example.com' WHERE id=?",'changed address'],
+    ["UPDATE order_operations SET revision=revision+1,data_json=json_set(data_json,'$.paymentStatus','paid') WHERE order_id=?",'changed payment']
+  ]){
+    const {h,id}=await handoverOrder();h.state.onCommit=()=>h.sql.prepare(sql).run(id);
+    assert.equal((await h.call(id,'local-schedule',schedule)).status,409,expected);
+    assert.equal(h.state.emails.length,1);assert.equal((await h.get(id)).events.filter(e=>e.event_type==='local_delivery_scheduled').length,0);
+  }
+});
+regression('schedule email prints the same exact dinars and paras as its payment QR',async()=>{
+ const {h,id}=await handoverOrder();
+ h.sql.prepare("UPDATE orders SET total=598.25 WHERE id=?").run(id);
+ assert.equal((await h.call(id,'local-schedule',schedule)).status,200);
+ const email=h.state.emails.at(-1);
+ assert.equal(h.state.qrRequests[0].I,'RSD598,25');
+ assert.match(email.html,/Iznos za plaćanje: 598,25 RSD/);
+ assert.match(email.html,/<strong>Iznos:<\/strong> 598,25 RSD/);
+ assert.match(email.html,/Ako ste porudžbinu u međuvremenu već platili, ne ponavljajte uplatu/);
+});

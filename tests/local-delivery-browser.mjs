@@ -109,8 +109,23 @@ try{
     assert.match(confirmation.html,/Lično preuzimanje u Novom Sadu/);
     assert.doesNotMatch(confirmation.html,/Sombor|Test adresa 12/);
    }
+   // Available NBS service for one handover flow; simulated outage for pickup.
+   if(mode==='ips-at-handover-mobile')h.state.qr='ok';
    await scheduled.locator('[name="date"]').fill('2099-01-01');await scheduled.locator('[name="timeWindow"]').fill('17:00–19:00');await scheduled.locator('[name="location"]').fill('Test lokacija — Novi Sad');await scheduled.locator('button[type="submit"]').click();
    const delivered=page.locator('[data-local-delivered-form]');await delivered.waitFor();assert.equal(await page.locator('[data-workflow-step="4"] [data-local-delivered-form]').count(),1);
+   const scheduleEmail=h.state.emails.at(-1);
+   assert.match(scheduleEmail.html,/Test lokacija — Novi Sad/);
+   if(atHandover){
+    assert.match(scheduleEmail.html,/Uplatu izvršite prilikom preuzimanja robe, a ne unapred/);
+    if(pickup){
+     assert.match(scheduleEmail.html,/IPS QR trenutno nije dostupan u prilogu/);
+     assert.equal(scheduleEmail.attachments,undefined);
+    }else{
+     assert.equal(scheduleEmail.attachments.length,1);
+     assert.ok(scheduleEmail.attachments[0].filename.endsWith('.png'));
+     assert.match(scheduleEmail.html,/U prilogu je PNG slika NBS IPS QR koda/);
+    }
+   }else assert.equal(scheduleEmail.attachments,undefined);
    const before=calls.filter(c=>c.path.endsWith('/local-delivered')).length;
    await delivered.locator('button[type="submit"]').click();assert.equal(calls.filter(c=>c.path.endsWith('/local-delivered')).length,before);assert.equal((await h.get(id)).operations.paymentStatus,'unpaid');
    await delivered.locator('[name="remittanceDate"]').fill(today);await delivered.locator('[name="paymentReference"]').fill('TEST IZVOD 42 / stavka 3');await delivered.locator('[name="paymentConfirmed"]').check();
