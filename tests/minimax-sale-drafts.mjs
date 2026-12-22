@@ -326,6 +326,51 @@ test('fiscal import can read the unique invoice attachment via documented docume
   h.external.attachments=[metadata,{...metadata,DocumentAttachmentId:203}];
   assert.equal((await h.call(orderId,'fiscal-import',undefined,'GET')).status,409);
 });
+test('fiscal import follows the specific documented invoice attachment FK, not an arbitrary URL or attachment list',async()=>{
+  const h=await issuedScenario(),before=h.external.requests.length,emails=h.state.emails.length;
+  h.external.issued.Document={ID:101};
+  h.external.issued.InvoiceAttachment={ID:202,ResourceUrl:'https://example.invalid/never-follow'};
+  h.external.attachments=[{...syntheticPdf,DocumentAttachmentId:999,Document:{ID:101}}];
+  h.external.documentAttachment={...syntheticPdf,DocumentAttachmentId:202,Document:{ID:101}};
+  const r=await h.call(orderId,'fiscal-import',undefined,'GET');
+  assert.equal(r.status,200);
+  assert.equal((await r.json()).pdf.data,syntheticPdf.AttachmentData);
+  assert.deepEqual(h.external.requests.slice(before).map(x=>[x.method,x.url]),[
+    ['POST','https://moj.minimax.rs/RS/AUT/oauth20/token'],
+    ['GET',prefix+'orgs/81179/issuedinvoices/'+apiId],
+    ['GET',prefix+'orgs/81179/documents/101/attachments/202']
+  ]);
+  assert.equal(h.state.emails.length,emails);
+  assert.equal(h.receiptFiles.size,0);
+  assert.equal((await h.get(orderId)).fiscalControl.sale,null);
+  h.external.documentAttachment.Document={ID:999};
+  const wrong=await h.call(orderId,'fiscal-import',undefined,'GET');
+  assert.equal(wrong.status,409);
+  assert.equal((await wrong.json()).code,'MINIMAX_PDF_ATTACHMENT_MISMATCH');
+});
+test('fiscal import with FK but no document ID selects only the pointed attachment and rejects an unrelated PDF',async()=>{
+  const h=await issuedScenario();
+  h.external.issued.InvoiceAttachment={ID:202};
+  h.external.attachments=[{...syntheticPdf,DocumentAttachmentId:999,Document:{ID:101}}];
+  let r=await h.call(orderId,'fiscal-import',undefined,'GET');
+  assert.equal(r.status,409);
+  assert.equal((await r.json()).code,'MINIMAX_PDF_UNAVAILABLE');
+  h.external.attachments.push({...syntheticPdf,DocumentAttachmentId:202,Document:{ID:101}});
+  r=await h.call(orderId,'fiscal-import',undefined,'GET');
+  assert.equal(r.status,200);
+  assert.equal((await r.json()).pdf.data,syntheticPdf.AttachmentData);
+});
+test('fiscal import reports upstream HTTP failure without leaking bodies or changing the order',async()=>{
+  const h=await issuedScenario(),before=h.state.emails.length;
+  h.external.invoiceReadStatus=503;
+  const r=await h.call(orderId,'fiscal-import',undefined,'GET');
+  assert.equal(r.status,409);
+  const body=await r.json();
+  assert.match(body.error,/HTTP 503/);
+  assert.equal(body.code,'MINIMAX_HTTP_ERROR');
+  assert.equal(h.state.emails.length,before);
+  assert.equal(h.receiptFiles.size,0);
+});
 test('fiscal import rejects draft, changed order reference, amount, SKU and malformed PDF; no writes',async()=>{
   const h=await issuedScenario(),before=h.state.emails.length;
   const original={...h.external.issued};const cases=[
@@ -341,6 +386,17 @@ test('fiscal import rejects draft, changed order reference, amount, SKU and malf
   h.external.issued=original;
   assert.equal((await h.call(orderId,'fiscal-import',{},'POST')).status,405);
   assert.equal(h.state.emails.length,before);assert.equal(h.receiptFiles.size,0);assert.equal((await h.get(orderId)).fiscalControl.sale,null);
+});
+test('a manually closed order never reads Minimax again or creates a duplicate fiscal record or notification',async()=>{
+  const h=await issuedScenario();
+  h.sql.prepare("UPDATE orders SET status='shipped' WHERE id=?").run(orderId);
+  const before=h.external.requests.length,emails=h.state.emails.length,files=h.receiptFiles.size;
+  const r=await h.call(orderId,'fiscal-import',undefined,'GET');
+  assert.equal(r.status,409);
+  assert.equal(h.external.requests.length,before);
+  assert.equal(h.state.emails.length,emails);
+  assert.equal(h.receiptFiles.size,files);
+  assert.equal((await h.get(orderId)).status,'shipped');
 });
 test('fiscal PDF import requires admin authentication and allowed origin',async()=>{
   const h=await issuedScenario(),before=h.external.requests.length,url='https://test/admin/orders/'+orderId+'/fiscal-import';

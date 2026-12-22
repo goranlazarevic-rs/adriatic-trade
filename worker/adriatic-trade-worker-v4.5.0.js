@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.10",
+        version: "4.15.11",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -3112,23 +3112,41 @@ function mmPdfAttachment(a) {
   mmDemand(data.length/4*3-padding<=MM_PDF_LIMIT,'MINIMAX_PDF_UNAVAILABLE');
   return {filename:safePdfFilename(a.FileName),data};
 }
+const mmPositiveId=value=>Number.isSafeInteger(value)&&value>0;
+async function mmReadInvoiceAttachment(token,documentId,attachmentId,filename) {
+  mmDemand(mmPositiveId(documentId)&&mmPositiveId(attachmentId),'MINIMAX_PDF_UNAVAILABLE');
+  // Only construct the documented, organisation-scoped API path. Never follow
+  // an arbitrary ResourceUrl or allow the browser to select an attachment ID.
+  const full=await mmGet(token,`orgs/81179/documents/${documentId}/attachments/${attachmentId}`,MM_PDF_JSON_LIMIT);
+  mmDemand(full.Document?.ID===documentId&&full.DocumentAttachmentId===attachmentId&&
+    (!filename||full.FileName===filename),'MINIMAX_PDF_ATTACHMENT_MISMATCH');
+  return mmPdfAttachment(full);
+}
 async function mmFetchIssuedPdf(token,invoice,path) {
   let attachment=invoice.InvoiceAttachment;
-  // The invoice may contain its PDF directly, or only attachment metadata.
-  // Do not select an arbitrary PDF from a multi-attachment invoice.
+  const invoiceDocumentId=invoice.Document?.ID;
+  const pointerId=attachment?.ID;
+  // Minimax documents InvoiceAttachment as an FK in its typed API model.
+  // Fetch the *specific* invoice PDF when both IDs are supplied, rather than
+  // assuming it appears as file metadata in the general attachments listing.
+  if(mmPositiveId(pointerId)&&mmPositiveId(invoiceDocumentId)&&!mmPdfMetadata(attachment)){
+    return mmReadInvoiceAttachment(token,invoiceDocumentId,pointerId);
+  }
+  // Other documented representations can include a full attachment or a
+  // metadata list. An explicit pointer must not silently fall back to an
+  // unrelated PDF when its exact attachment cannot be identified.
   if(!mmPdfMetadata(attachment)){
     const list=await mmGet(token,path+'/attachments',MM_PDF_JSON_LIMIT);
     mmDemand(Array.isArray(list),'MINIMAX_PDF_UNAVAILABLE');
-    const pdfs=list.filter(mmPdfMetadata);
-    mmDemand(pdfs.length===1,'MINIMAX_PDF_UNAVAILABLE');
+    const pdfs=list.filter(a=>mmPdfMetadata(a)&&
+      (!mmPositiveId(pointerId)||a.DocumentAttachmentId===pointerId));
+    mmDemand(pdfs.length===1,pdfs.length>1?'MINIMAX_PDF_AMBIGUOUS':'MINIMAX_PDF_UNAVAILABLE');
     attachment=pdfs[0];
   }
+  const documentId=attachment.Document?.ID,attachmentId=attachment.DocumentAttachmentId;
+  mmDemand(!mmPositiveId(invoiceDocumentId)||!mmPositiveId(documentId)||invoiceDocumentId===documentId,'MINIMAX_PDF_ATTACHMENT_MISMATCH');
   if(!attachment.AttachmentData){
-    const documentId=attachment.Document?.ID,attachmentId=attachment.DocumentAttachmentId;
-    mmDemand(Number.isSafeInteger(documentId)&&documentId>0&&Number.isSafeInteger(attachmentId)&&attachmentId>0,'MINIMAX_PDF_UNAVAILABLE');
-    const full=await mmGet(token,`orgs/81179/documents/${documentId}/attachments/${attachmentId}`,MM_PDF_JSON_LIMIT);
-    mmDemand(full.Document?.ID===documentId&&full.DocumentAttachmentId===attachmentId&&full.FileName===attachment.FileName,'MINIMAX_PDF_UNAVAILABLE');
-    attachment=full;
+    return mmReadInvoiceAttachment(token,documentId,attachmentId,attachment.FileName);
   }
   return mmPdfAttachment(attachment);
 }
@@ -3149,8 +3167,17 @@ async function handleMinimaxFiscalImport(request,env,order,origin) {
     return json({ok:true,pdf},200,origin,{'Cache-Control':'no-store'});
   }catch(error){
     const code=minimaxSaleError(error);
-    const message=code==='MINIMAX_INVOICE_NOT_ISSUED'?'Račun još nije potvrđen kao izdat u Minimax-u.':code==='MINIMAX_ISSUED_INVOICE_MISMATCH'?'Izdati račun ne odgovara porudžbini. Proverite Minimax.':'Originalni fiskalni PDF nije pouzdano preuzet. Priložite ga ručno.';
-    return fail(message,409,code);
+    const messages={
+      MINIMAX_INVOICE_NOT_ISSUED:'Račun još nije potvrđen kao izdat u Minimax-u.',
+      MINIMAX_ISSUED_INVOICE_MISMATCH:'Izdati račun ne odgovara sačuvanim stavkama, iznosu, načinu plaćanja ili referenci porudžbine. Proverite Minimax.',
+      MINIMAX_PDF_UNAVAILABLE:'Minimax nije vratio jedan dostupan originalni PDF. Priložite ga ručno.',
+      MINIMAX_PDF_AMBIGUOUS:'Minimax je vratio više mogućih PDF dokumenata. Izaberite i priložite original ručno.',
+      MINIMAX_PDF_ATTACHMENT_MISMATCH:'PDF referenca ne odgovara dokumentu izdatog računa. Priložite original ručno.',
+      MINIMAX_TIMEOUT:'Minimax nije odgovorio na vreme. Ponovite preuzimanje ili priložite original ručno.',
+      MINIMAX_NETWORK_ERROR:'Veza sa Minimax-om nije dostupna. Ponovite preuzimanje ili priložite original ručno.',
+      MINIMAX_HTTP_ERROR:`Minimax API nije vratio traženi dokument${Number.isInteger(error.upstreamStatus)?' (HTTP '+error.upstreamStatus+')':''}. Priložite original ručno.`
+    };
+    return fail(messages[code]||'Originalni fiskalni PDF nije pouzdano preuzet. Priložite ga ručno.',409,code);
   }
 }
 
