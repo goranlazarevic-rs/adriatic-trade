@@ -489,12 +489,12 @@
       if(!fromMinimax&&!file){message.textContent='Prvo priložite originalni fiskalni PDF.';return;}
       setBusy(form,true);message.textContent=fromMinimax?'Preuzimanje već izdatog računa…':'Očitavanje originalnog PDF-a…';
       try{
-        const lib=await import('./fiscal-pdf.js?v=1');
+        const lib=await import('./fiscal-pdf.js?v=2');
         const original=fromMinimax?lib.originalPdfFile((await api('/admin/orders/'+encodeURIComponent(o.id)+'/fiscal-import')).pdf):file;
         const fields=await lib.readFiscalPdf(original,o.total);
         if(!form.isConnected)return;
-        if(LOCAL_IPS_PAYMENTS.includes(o.payment)&&!/^instant plaćanje$/i.test(fields.payment))throw Error('Način plaćanja očitan sa računa ne odgovara IPS uplati.');
-        if(o.payment==='Pouzećem'&&!/^drugo(?: bezgotovinsko plaćanje)?$/i.test(fields.payment))throw Error('Proverite način plaćanja za pouzeće. Unesite podatke ručno ako je ispravan.');
+        if(LOCAL_IPS_PAYMENTS.includes(o.payment))lib.assertFiscalPayment(fields.payment,'nbs-qr');
+        if(o.payment==='Pouzećem')lib.assertFiscalPayment(fields.payment,'cod');
         if(fromMinimax){const transfer=new DataTransfer();transfer.items.add(original);receipt.files=transfer.files;if(!receipt.files[0])throw Error('Preuzeti original nije priložen. Priložite ga ručno.');}
         importedFile=receipt.files[0];resetChecks();
         form.elements.pfrNumber.value=fields.pfrNumber;form.elements.issuedAt.value=fields.dateTime;form.elements.amount.value=fields.amount.toFixed(2);

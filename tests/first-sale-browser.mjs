@@ -57,7 +57,11 @@ try{for(const width of [1440,390,320]){
   await fiscal.locator('[name="originalUnchanged"]').check();
   const toggle=fiscal.locator('[data-fiscal-review-toggle]');assert.equal(await toggle.isChecked(),false);assert.equal(await fiscal.locator('[name="verificationUrl"]').isDisabled(),true);
   await fiscal.locator('[name="deliveryMode"]').selectOption('minimax');assert.equal(await fiscal.locator('[name="receipt"]').getAttribute('required'),'');await fiscal.locator('[name="deliveryMode"]').selectOption('panel');
-  await toggle.check();await fiscal.locator('button[type="submit"]').click();assert.equal(h.sql.prepare('SELECT count(*) n FROM fiscal_documents').get().n,0,'An explicitly selected incomplete review must not be saved as verified');
+  await toggle.check();
+  // The expanded review makes the form tall; stop smooth scrolling before
+  // the real click so that the incomplete-review assertion remains reliable.
+  await fiscal.locator('button[type="submit"]').evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}));
+  await fiscal.locator('button[type="submit"]').click();assert.equal(h.sql.prepare('SELECT count(*) n FROM fiscal_documents').get().n,0,'An explicitly selected incomplete review must not be saved as verified');
   if(width===1440){
     const review=reviewFields();await fiscal.locator('[name="verificationUrl"]').fill(review.verificationUrl);await fiscal.locator('[name="verifiedTaxId"]').fill(review.verifiedTaxId);await fiscal.locator('[name="documentType"]').selectOption(review.documentType);for(const name of ['portalChecked','itemsChecked','paymentChecked'])await fiscal.locator('[name="'+name+'"]').check();
   }else{

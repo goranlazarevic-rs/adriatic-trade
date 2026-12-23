@@ -40,6 +40,14 @@ export function parseFiscalText(text,expectedAmount){
   if(payments.length!==1||cents(payments[0][2])!==amountCents)throw Error('Način plaćanja na originalu nije jednoznačno očitan.');
   return {pfrNumber,issuedAt,dateTime,amount:amountCents/100,payment:payments[0][1]};
 }
+// The webshop's NBS IPS QR contains a transfer instruction, not a
+// merchant-acquiring payment at a point of sale. Match the fiscal label strictly.
+export function assertFiscalPayment(payment,kind){
+  if(kind==='nbs-qr'&&!/^prenos na račun$/i.test(payment))
+    throw Error('Za uplatu preko našeg NBS IPS QR koda očekuje se „Prenos na račun“; očitano je „'+payment+'“. Proverite original.');
+  if(kind==='cod'&&!/^drugo(?: bezgotovinsko plaćanje)?$/i.test(payment))
+    throw Error('Proverite način plaćanja za pouzeće. Unesite podatke ručno ako je ispravan.');
+}
 export async function readFiscalPdf(file,expectedAmount){
   if(!file||!file.size||file.size>limit)throw Error('Originalni PDF mora imati najviše 5 MB.');
   const lib=await import('../vendor/pdfjs/pdf.min.mjs');
