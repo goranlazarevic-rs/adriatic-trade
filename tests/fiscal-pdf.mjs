@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseFiscalText,belgradeLocalToIso,originalPdfFile} from '../assets/js/fiscal-pdf.js';
+import {parseFiscalText,belgradeLocalToIso,originalPdfFile,assertFiscalPayment} from '../assets/js/fiscal-pdf.js';
 const sample=`==== FISKALNI RAČUN ====
 PIB: 115051176
 Mesto prodaje: 1428454-Adriatic Trade Webshop
@@ -31,4 +31,22 @@ test('original byte stream is kept unchanged in PDF file',async()=>{
  const file=originalPdfFile({filename:'test.pdf',data:source.toString('base64')});
  assert.deepEqual(Buffer.from(await file.arrayBuffer()),source);
  assert.throws(()=>originalPdfFile({filename:'test.pdf',data:Buffer.from('NOT A PDF').toString('base64')}));
+});
+
+test('NBS IPS QR bank-transfer receipt matches the real Minimax fiscal label, not POS instant payment',()=>{
+ const transfer=sample.replaceAll('2.093,00','1.400,00').replace('Instant plaćanje:','Prenos na račun:');
+ const fields=parseFiscalText(transfer,1400);
+ assert.equal(fields.amount,1400);
+ assert.equal(fields.payment,'Prenos na račun');
+ assert.doesNotThrow(()=>assertFiscalPayment(fields.payment,'nbs-qr'));
+ for(const wrong of ['Instant plaćanje','Gotovina','Platna kartica','Ček','Vaučer','Drugo','Drugo bezgotovinsko plaćanje']){
+  const parsed=parseFiscalText(transfer.replace('Prenos na račun:',wrong+':'),1400);
+  assert.throws(()=>assertFiscalPayment(parsed.payment,'nbs-qr'),/Prenos na račun/);
+ }
+ assert.throws(()=>parseFiscalText(transfer+'\nGotovina: 1.400,00',1400));
+ assert.throws(()=>parseFiscalText(transfer.replace('Prenos na račun: 1.400','Prenos na račun: 1.401'),1400));
+ assert.throws(()=>parseFiscalText(transfer,1399));
+ assert.doesNotThrow(()=>assertFiscalPayment('Drugo','cod'));
+ assert.doesNotThrow(()=>assertFiscalPayment('Drugo bezgotovinsko plaćanje','cod'));
+ assert.throws(()=>assertFiscalPayment(fields.payment,'cod'));
 });
