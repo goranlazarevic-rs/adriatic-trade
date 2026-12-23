@@ -147,7 +147,7 @@ export default {
       return json({
         ok: true,
         service: "Adriatic Trade Orders",
-        version: "4.15.11",
+        version: "4.15.12",
         minimaxAutoDrafts: minimaxSaleEnabled(env),
         webshopAdvanceDisabled: webshopAdvanceDisabled(env),
         firstSaleFiscal: firstSaleEnabled(env),
@@ -494,7 +494,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     return json({ ok: true, orders: (result.results || []).map(rowToOrder) }, 200, origin);
   }
 
-  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|email-retry|minimax-draft|minimax-sale-draft|fiscal-import|fiscal|fiscal-review))?$/);
+  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|ips-qr-resend|email-retry|minimax-draft|minimax-sale-draft|fiscal-import|fiscal|fiscal-review))?$/);
   if (!match) return json({ ok: false, error: "Not found" }, 404, origin);
 
   const orderId = decodeURIComponent(match[1]);
@@ -612,6 +612,37 @@ async function handleAdmin(request, env, url, origin, ctx) {
         "Cache-Control": "no-store"
       }
     });
+  }
+
+  if (request.method === "POST" && action === "ips-qr-resend") {
+    if (!canResendIpsQr(order)) return json({ok:false,error:"IPS QR možete poslati samo za potvrđenu, neplaćenu lokalnu porudžbinu sa odgovarajućim načinom plaćanja. Za IPS pri preuzimanju prvo dogovorite termin."},409,origin);
+    if (!env.RESEND_API_KEY) return json({ok:false,error:"Email servis nije podešen."},503,origin);
+    if (order.notifications.length) return json({ok:false,error:"Prethodno obaveštenje još čeka slanje. Prvo proverite slanje u panelu."},409,origin);
+    const recent = new Date(Date.now()-120000).toISOString();
+    if (order.events.some(e=>e.event_type==='ips_qr_resend_requested' && e.created_at>=recent)) return json({ok:false,error:"QR je već poslat ili je slanje pokrenuto. Sačekajte dva minuta pre novog pokušaja."},409,origin);
+    const qr = await generateIpsQr(order);
+    if (!qr.ok) return json({ok:false,error:"IPS QR trenutno nije dostupan. Email nije poslat; pokušajte kasnije ili preuzmite QR kada servis bude dostupan."},502,origin);
+    const payload = {
+      from: FROM_EMAIL, to: [order.customer.email], reply_to: WEBSHOP_EMAIL,
+      subject: `IPS QR za plaćanje — ${order.id}`,
+      html: ipsResendEmailHtml(order),
+      attachments: [{filename:`IPS-${order.id}.png`,content:arrayBufferToBase64(qr.buffer)}],
+      tags: [{name:"category",value:"ips_qr_resend"},{name:"order_id",value:order.id}]
+    };
+    const now = new Date().toISOString();
+    // Reserve the resend atomically with its audit event and outbox payload.
+    // No order, fiscal, schedule, payment, inventory or quota row is changed.
+    const refundGuard = firstSaleEnabled(env) ? " AND NOT EXISTS(SELECT 1 FROM fiscal_documents WHERE order_id=o.id AND kind='refund')" : "";
+    const results = await commitNotification(env,order.id,[
+      env.DB.prepare(`INSERT INTO order_events(order_id,event_type,note,created_at)
+        SELECT o.id,'ips_qr_resend_requested',?,? FROM orders o JOIN order_operations op ON op.order_id=o.id
+        WHERE o.id=? AND o.status='confirmed' AND o.payment=? AND o.total=? AND o.customer_email=? AND op.revision=?
+        AND NOT EXISTS(SELECT 1 FROM notification_outbox WHERE order_id=o.id AND status NOT IN ('sent','skipped'))
+        AND NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=o.id AND event_type='ips_qr_resend_requested' AND created_at>=?)${refundGuard}`)
+        .bind("Administrator (zajednički ključ) · Dodatni email sa IPS QR PNG prilogom je sačuvan za slanje.",now,order.id,order.payment,order.total,order.customer.email,order.operationsRevision,recent)
+    ],payload,{ipsResend:{payment:order.payment,total:order.total,recipient:order.customer.email}});
+    if (!results[0].meta.changes) return json({ok:false,error:"Porudžbina je promenjena ili je ponovno slanje već pokrenuto. Osvežite porudžbinu."},409,origin);
+    return notificationResponse(env,order.id,origin);
   }
 
   if (request.method === "POST" && action === "local-schedule") {
@@ -1116,7 +1147,7 @@ async function flushNotificationOutbox(env, orderId = null, force = false) {
       AND (? IS NULL OR order_id=?) AND (?=1 OR next_attempt_at<=?)
       AND id NOT IN(SELECT value FROM json_each(?))
       AND NOT EXISTS(SELECT 1 FROM notification_outbox earlier WHERE earlier.order_id=notification_outbox.order_id
-        AND earlier.id<notification_outbox.id AND earlier.status!='sent') ORDER BY id LIMIT 1`)
+        AND earlier.id<notification_outbox.id AND earlier.status NOT IN ('sent','skipped')) ORDER BY id LIMIT 1`)
       .bind(now, orderId, orderId, force ? 1 : 0, now, JSON.stringify(visited)).first();
     if (!job) break;
     visited.push(job.id);
@@ -1125,13 +1156,27 @@ async function flushNotificationOutbox(env, orderId = null, force = false) {
       attempts=attempts+1, first_attempt_at=COALESCE(first_attempt_at,?)
       WHERE id=? AND (status='pending' OR (status='sending' AND lease_until<=?))
       AND NOT EXISTS(SELECT 1 FROM notification_outbox earlier WHERE earlier.order_id=notification_outbox.order_id
-        AND earlier.id<notification_outbox.id AND earlier.status!='sent')`)
+        AND earlier.id<notification_outbox.id AND earlier.status NOT IN ('sent','skipped'))`)
       .bind(token, claimedAt+90000, claimedAt, job.id, claimedAt).run();
     if (!claimed.meta.changes) continue;
     const claimedJob = await env.DB.prepare("SELECT attempts FROM notification_outbox WHERE id=? AND lease_token=?").bind(job.id, token).first();
     if (!claimedJob) continue;
     try {
       const payload = JSON.parse(job.payload_json);
+      const metadata = JSON.parse(job.metadata_json);
+      if (metadata.ipsResend) {
+        const current = await getOrderById(env.DB,job.order_id,env);
+        const original = metadata.ipsResend;
+        if (!canResendIpsQr(current) || current.payment!==original.payment || current.total!==original.total || current.customer.email!==original.recipient) {
+          const skippedAt = new Date().toISOString();
+          await env.DB.batch([
+            env.DB.prepare("UPDATE notification_outbox SET status='skipped', lease_token=NULL, lease_until=0, last_error=NULL, payload_json='{}' WHERE id=? AND lease_token=?").bind(job.id,token),
+            env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, 'ips_qr_resend_skipped', ?, ? WHERE changes()=1")
+              .bind(job.order_id,"Dodatni IPS QR email nije poslat jer je porudžbina plaćena, zatvorena ili su podaci promenjeni.",skippedAt)
+          ]);
+          continue;
+        }
+      }
       if (payload.attachments) payload.attachments = await Promise.all(payload.attachments.map(async attachment => {
         if (!attachment.r2Key) return attachment;
         const object = await env.RECEIPTS?.get(attachment.r2Key);
@@ -1141,7 +1186,7 @@ async function flushNotificationOutbox(env, orderId = null, force = false) {
       if (!env.RESEND_API_KEY) throw new Error('Resend API ključ nije podešen.');
       const result = await sendEmail(env.RESEND_API_KEY, payload, job.operation_key);
       if (!result.ok) throw new Error(`Email servis HTTP ${result.status}.`);
-      const sentAt = new Date().toISOString(), metadata = JSON.parse(job.metadata_json);
+      const sentAt = new Date().toISOString();
       const statements = [
         env.DB.prepare("UPDATE notification_outbox SET status='sent', sent_at=?, lease_token=NULL, lease_until=0, last_error=NULL, payload_json='{}' WHERE id=? AND lease_token=?")
           .bind(sentAt, job.id, token),
@@ -1445,7 +1490,7 @@ async function getOrderById(db, id, env=null) {
   order.events = events.results || [];
   order.attribution=storedAttribution(order.events.find(e=>e.event_type==='marketing_attribution')?.note);
   await ensureNotificationSchema(db);
-  const notifications = await db.prepare("SELECT id, status, attempts, last_error FROM notification_outbox WHERE order_id=? AND status!='sent' ORDER BY id").bind(id).all();
+  const notifications = await db.prepare("SELECT id, status, attempts, last_error FROM notification_outbox WHERE order_id=? AND status NOT IN ('sent','skipped') ORDER BY id").bind(id).all();
   order.notifications = notifications.results || [];
   if (isApprovedLocalDelivery(order)) order.bankTransfer = bankTransferDetails(order);
   if (firstSaleEnabled(env)) order.fiscalControl = await fiscalView(db,order);
@@ -1574,6 +1619,19 @@ function formatLocalDeliveryDate(value) {
   try {
     return new Intl.DateTimeFormat("sr-RS", { timeZone: "Europe/Belgrade", weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(`${value}T12:00:00+02:00`));
   } catch { return value; }
+}
+
+function ipsResendEmailHtml(order) {
+  const handover = isIpsAtHandover(order);
+  return emailShell(`
+    <div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#b69a69;font-weight:700;">Instrukcije za plaćanje</div>
+    <h1 style="font-size:25px;line-height:1.22;margin:8px 0 10px;color:#10283d;">IPS QR za plaćanje</h1>
+    <p style="color:#4f5c65;font-size:15px;line-height:1.65;">Zdravo, ${escapeHtml(order.customer.firstName)}. Ponovo vam dostavljamo IPS QR kod za porudžbinu <strong>${escapeHtml(order.id)}</strong>.</p>
+    ${handover ? '<p><strong>Uplatu izvršite prilikom preuzimanja robe, a ne unapred.</strong> Dogovoreni termin ostaje nepromenjen.</p>' : ''}
+    <p>Ako ste porudžbinu već platili, nemojte ponavljati uplatu. U prilogu je PNG slika NBS IPS QR koda. U aplikaciji banke proverite primaoca, račun, iznos i poziv na broj pre potvrde.</p>
+    ${bankTransferEmailHtml(order,{exactAmount:true})}
+    <p>QR kod nije fiskalni račun niti potvrda izvršene uplate.</p>
+  `);
 }
 
 function localScheduleEmailHtml(order, schedule, qrAttached = false) {
@@ -1738,6 +1796,18 @@ function isIpsLocalPayment(order) {
 
 function isIpsAtHandover(order) {
   return order.payment === LOCAL_PAYMENT_IPS_AT_HANDOVER;
+}
+
+function canResendIpsQr(order) {
+  if (!order || order.status!=='confirmed' || !isApprovedLocalDelivery(order) || !isIpsLocalPayment(order) ||
+      order.operations.paymentStatus!=='unpaid' || order.fiscalControl?.refund ||
+      ['returned','failed','delivered','shipped'].includes(order.operations.fulfillment) ||
+      order.operations.localDelivery?.deliveredAt || !(Number(order.total)>0) || !order.customer.email) return false;
+  if (isIpsAtHandover(order)) {
+    const schedule=order.operations.localDelivery;
+    return Boolean(schedule?.date && schedule?.timeWindow && schedule?.location && (schedule.scheduledAt || schedule.notifiedAt));
+  }
+  return true;
 }
 
 function bankTransferDetails(order) {

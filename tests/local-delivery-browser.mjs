@@ -126,6 +126,19 @@ try{
      assert.match(scheduleEmail.html,/U prilogu je PNG slika NBS IPS QR koda/);
     }
    }else assert.equal(scheduleEmail.attachments,undefined);
+   const resend=page.locator('[data-workflow-step="2"] [data-resend-ips]');
+   if(atHandover){
+    await resend.waitFor();
+    const beforeResend=await h.get(id);const emailCount=h.state.emails.length;
+    h.state.qr='ok';
+    await resend.click();
+    await page.getByText('IPS QR email prihvaćen je za slanje.',{exact:true}).waitFor();
+    assert.equal(h.state.emails.length,emailCount+1);
+    const resendMail=h.state.emails.at(-1);assert.equal(resendMail.attachments.length,1);
+    assert.equal(resendMail.subject,'IPS QR za plaćanje — '+id);
+    assert.deepEqual((await h.get(id)).operations,beforeResend.operations);
+    assert.equal(await resend.isDisabled(),true);
+   }else if(mode.startsWith('bank'))assert.equal(await resend.count(),0);
    const before=calls.filter(c=>c.path.endsWith('/local-delivered')).length;
    await delivered.locator('button[type="submit"]').click();assert.equal(calls.filter(c=>c.path.endsWith('/local-delivered')).length,before);assert.equal((await h.get(id)).operations.paymentStatus,'unpaid');
    await delivered.locator('[name="remittanceDate"]').fill(today);await delivered.locator('[name="paymentReference"]').fill('TEST IZVOD 42 / stavka 3');await delivered.locator('[name="paymentConfirmed"]').check();
@@ -134,6 +147,7 @@ try{
    await delivered.locator('[name="receipt"]').setInputFiles({name:'test-prilog.pdf',mimeType:'application/pdf',buffer:receiptFixture});
    if(artifactDir)await page.locator('[data-admin-detail]').screenshot({path:path.join(artifactDir,mode+'-before-delivery.png')});
    await delivered.locator('button[type="submit"]').click();await page.getByRole('heading',{name:'Porudžbina je lično isporučena'}).waitFor();
+   assert.equal(await page.locator('[data-resend-ips]').count(),0);
    const final=await h.get(id);if(pickup)assert.equal(final.delivery.city,'Sombor');assert.equal(final.operations.paymentStatus,'paid');assert.equal(final.operations.paymentMethod,'bank_transfer');assert.equal(final.operations.paymentReference,'TEST IZVOD 42 / stavka 3');assert.equal(final.operations.fulfillment,'delivered');assert.equal(final.total,598);assert.equal(final.receiptFilename,'test-prilog.pdf');assert.ok(h.receiptFiles.has(final.receiptKey));
    const email=h.state.emails.at(-1);assert.match(email.html,/Fiskalni račun je u prilogu/);assert.equal(email.attachments.length,1);assert.equal(Buffer.from(email.attachments[0].content,'base64').length,receiptFixture.length);
    const download=page.waitForEvent('download');await page.locator('[data-receipt]').click();const file=await download;assert.equal(file.suggestedFilename(),'test-prilog.pdf');
