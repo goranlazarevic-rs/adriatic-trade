@@ -260,6 +260,12 @@
     const ipsAtHandover=o.payment===LOCAL_IPS_AT_HANDOVER;
     const ipsPayment=LOCAL_IPS_PAYMENTS.includes(o.payment);
     const bankPayment=o.payment===LOCAL_BANK_PAYMENT;
+    const schedule=o.operations?.localDelivery;
+    const canResendIps=o.status==='confirmed'&&localApproved&&ipsPayment&&o.operations.paymentStatus==='unpaid'&&!o.fiscalControl?.refund&&
+      !['returned','failed','delivered','shipped'].includes(o.operations.fulfillment)&&!schedule?.deliveredAt&&Number(o.total)>0&&Boolean(o.customer.email)&&
+      (!ipsAtHandover||Boolean(schedule?.date&&schedule?.timeWindow&&schedule?.location&&(schedule.scheduledAt||schedule.notifiedAt)));
+    const recentIpsResend=(o.events||[]).some(e=>e.event_type==='ips_qr_resend_requested'&&Date.parse(e.created_at)>Date.now()-120000);
+    const ipsResendBlocked=Boolean((o.notifications||[]).length||recentIpsResend);
     const supportedPayment=LOCAL_BANK_PAYMENTS.includes(o.payment);
     const canChangeLocalPayment=o.operations.paymentStatus==='unpaid'&&(pickupApproved||o.advancePaymentsDisabled?o.status==='new'&&!ipsAtHandover:(o.status==='new'||!ipsAtHandover));
     const paymentVerified=hasVerifiedBankPayment(o.operations);
@@ -271,7 +277,7 @@
       </div>`:''}
       ${ipsAtHandover?'<div class="notice"><b>Fiskalizacija u Minimax-u:</b> Ako do otpreme nema uplate, izdajte jedan račun „Promet – prodaja“ pri otpremi, sa načinom plaćanja „Prenos na račun“. Ako uplata stigne pre otpreme, obradite avans u Minimax-u.</div>':''}
       ${supportedPayment?bankTransferPanel(o):''}
-      ${ipsPayment?`<div class="admin-box" style="margin-top:14px"><h3>IPS QR za kupca</h3><p>${ipsAtHandover?'Pokažite QR kod kupcu pri preuzimanju i proverite priliv na računu firme pre predaje robe.':'Ako je servis dostupan, kupac dobija PNG sliku uz potvrdu. Instrukcije za uplatu na račun dostupne su i bez QR koda.'}</p><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><img data-ips-qr alt="NBS IPS QR za porudžbinu ${esc(o.id)}" style="width:220px;max-width:100%;background:#fff;border:1px solid #ddd;border-radius:10px;padding:8px"><button class="btn btn-secondary" type="button" data-download-ips>Preuzmi IPS QR</button></div></div>`:''}`:'';
+      ${ipsPayment?`<div class="admin-box" style="margin-top:14px"><h3>IPS QR za kupca</h3><p>${ipsAtHandover?'Pokažite QR kod kupcu pri preuzimanju i proverite priliv na računu firme pre predaje robe.':'Ako je servis dostupan, kupac dobija PNG sliku uz potvrdu. Instrukcije za uplatu na račun dostupne su i bez QR koda.'}</p><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><img data-ips-qr alt="NBS IPS QR za porudžbinu ${esc(o.id)}" style="width:220px;max-width:100%;background:#fff;border:1px solid #ddd;border-radius:10px;padding:8px"><button class="btn btn-secondary" type="button" data-download-ips>Preuzmi IPS QR</button>${canResendIps?`<button class="btn btn-secondary" type="button" data-resend-ips ${ipsResendBlocked?'disabled':''}>Ponovo pošalji IPS QR kupcu</button>`:''}</div>${canResendIps?`<p>${(o.notifications||[]).length?'Prethodno obaveštenje još čeka slanje.':recentIpsResend?'Slanje je nedavno pokrenuto. Osvežite porudžbinu nakon dva minuta za novi pokušaj.':'Šalje samo QR i instrukcije za plaćanje na email kupca; ne menja termin, status ili račun.'}</p>`:''}</div>`:''}`:'';
     if(o.status==='new')actions=`<div class="admin-actions"><h3>Odluka o porudžbini</h3><p>Proverite podatke i raspoloživost robe. Potvrdom kupac automatski dobija email sa konačnim iznosom.</p>${localDeliveryEligible?`<div class="notice"><b>Adresa je u Novom Sadu.</b> Ako je adresa u užem centru i dostavljate lično, prvo odobrite besplatnu lokalnu dostavu. Ukupan iznos biće umanjen za ${esc(money(o.shipping))}.</div><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-secondary" type="button" data-local-delivery>Odobri besplatnu lokalnu dostavu</button></div>`:''}${pickupEligible?`<div class="notice">Ako ste sa kupcem dogovorili lično preuzimanje u Novom Sadu, uklonite trošak kurira (${esc(money(o.shipping))}). Adresa kupca ostaje nepromenjena.</div><div class="admin-action-row admin-action-row-secondary"><button class="btn btn-secondary" type="button" data-local-pickup>Odobri lično preuzimanje u Novom Sadu</button></div>`:''}${localPaymentPanel}<div class="admin-action-row"><button class="btn btn-primary" type="button" data-confirm ${localApproved&&!supportedPayment?'disabled':''}>Potvrdi porudžbinu</button><button class="btn btn-danger" type="button" data-reject>Odbij porudžbinu</button></div></div>`;
     if(o.status==='confirmed'&&localApproved){const s=o.operations?.localDelivery||{};localPreparation=`<div class="admin-actions">${localPaymentPanel}${supportedPayment?`<h3>${pickupApproved?'Dogovor ličnog preuzimanja u Novom Sadu':'Dogovor lične isporuke'}</h3><p>Posle telefonskog/Viber dogovora unesite termin i mesto. Potvrda dogovora šalje se kupcu emailom.</p><form class="admin-ship-form" data-local-schedule-form>
       <div class="field"><label>Datum *</label><input name="date" type="date" value="${esc(s.date||'')}" required></div>
@@ -363,6 +369,7 @@
     detail.querySelectorAll('[data-local-payment]').forEach(btn=>btn.addEventListener('click',()=>setLocalPayment(o.id,btn.dataset.localPayment)));
     if(detail.querySelector('[data-ips-qr]'))loadIpsQr(o.id);
     detail.querySelector('[data-download-ips]')?.addEventListener('click',()=>downloadIpsQr(o.id));
+    detail.querySelector('[data-resend-ips]')?.addEventListener('click',()=>resendIpsQr(o));
     detail.querySelector('[data-reject]')?.addEventListener('click',()=>openDecisionDialog('reject',o.id));
     detail.querySelector('[data-cancel]')?.addEventListener('click',()=>openDecisionDialog('cancel',o.id));
     detail.querySelector('[data-ship-form]')?.addEventListener('submit',e=>shipOrder(e,o.id));
@@ -535,7 +542,7 @@
 
   function row(label,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`}
   function rowLink(label,href,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong><a class="admin-link" href="${esc(href)}">${esc(value)}</a></strong></div>`}
-  function eventTitle(v){return ({created:'Kreirana',marketing_attribution:'Izvor porudžbine',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_pickup_approved:'Odobreno lično preuzimanje u Novom Sadu',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
+  function eventTitle(v){return ({created:'Kreirana',marketing_attribution:'Izvor porudžbine',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_pickup_approved:'Odobreno lično preuzimanje u Novom Sadu',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',ips_qr_resend_requested:'Ponovno slanje IPS QR koda',ips_qr_resend_skipped:'Slanje IPS QR koda obustavljeno',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
 
   function lastDecisionNote(o,type){
     const ev=[...(o.events||[])].reverse().find(e=>e.event_type===type);
@@ -630,6 +637,17 @@
 
   async function downloadIpsQr(id){
     try{const blob=await fetchIpsQr(id);const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`IPS-${id}.png`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(err){notify(err.message)}
+  }
+
+  async function resendIpsQr(o){
+    if(!window.confirm(`Ponovo poslati IPS QR za ${o.id} kupcu na ${o.customer.email}, iznos ${money(o.total)}?\nProverite da uplata nije već primljena. Termin i fiskalni račun neće biti menjani.`))return;
+    setBusy(detail,true);
+    try{
+      const data=await api('/admin/orders/'+encodeURIComponent(o.id)+'/ips-qr-resend',{method:'POST'});
+      renderDetail(data.order);
+      const skipped=data.order.events?.at(-1)?.event_type==='ips_qr_resend_skipped';
+      notify(skipped?'IPS QR nije poslat jer je porudžbina promenjena.':data.emailPending?'IPS QR je sačuvan za slanje; proverite obaveštenja.':'IPS QR email prihvaćen je za slanje.',!skipped&&!data.emailPending?'success':'');
+    }catch(err){notify(err.message)}finally{setBusy(detail,false)}
   }
 
   async function shipOrder(e,id){
