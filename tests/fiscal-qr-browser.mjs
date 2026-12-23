@@ -46,23 +46,24 @@ try{
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin.html');
   const fiscal=page.locator('[data-fiscal-form]'),message=fiscal.locator('[data-fiscal-import-message]'),pull=fiscal.locator('[data-fiscal-import]'),receipt=fiscal.locator('[name="receipt"]');
   await pull.waitFor();
+  const click=async locator=>{await locator.evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}));await locator.click();};
   // A POS instant payment is NOT an NBS invoice QR transfer, even at handover.
-  await pull.click();await message.filter({hasText:'očekuje se „Prenos na račun“'}).waitFor();
+  await click(pull);await message.filter({hasText:'očekuje se „Prenos na račun“'}).waitFor();
   assert.match(await message.textContent(),/Instant plaćanje/);
   assert.equal(await fiscal.locator('[name="pfrNumber"]').inputValue(),'');
   assert.equal(await receipt.evaluate(input=>input.files.length),0);
   kind='transfer';
-  await pull.click();await message.filter({hasText:'Očitano: Prenos na račun'}).waitFor();
+  await click(pull);await message.filter({hasText:'Očitano: Prenos na račun'}).waitFor();
   assert.equal(await fiscal.locator('[name="pfrNumber"]').inputValue(),'TEST0001-TEST0002-904');
   assert.match(await fiscal.locator('[name="issuedAt"]').inputValue(),/^2026-12-23T10:00(?::00)?$/);
   assert.equal(Number(await fiscal.locator('[name="amount"]').inputValue()),598);
   assert.equal(await receipt.evaluate(async input=>btoa(String.fromCharCode(...new Uint8Array(await input.files[0].arrayBuffer())))),pdf('transfer'));
   // The same rule applies to an original selected from disk.
   await receipt.setInputFiles({name:'synthetic-pos.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf('pos'),'base64')});
-  await fiscal.locator('[data-fiscal-read]').click();await message.filter({hasText:'očekuje se „Prenos na račun“'}).waitFor();
+  await click(fiscal.locator('[data-fiscal-read]'));await message.filter({hasText:'očekuje se „Prenos na račun“'}).waitFor();
   assert.equal(await fiscal.locator('[name="pfrNumber"]').inputValue(),'');
   await receipt.setInputFiles({name:'synthetic-transfer.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf('transfer'),'base64')});
-  await fiscal.locator('[data-fiscal-read]').click();await message.filter({hasText:'Očitano: Prenos na račun'}).waitFor();
+  await click(fiscal.locator('[data-fiscal-read]'));await message.filter({hasText:'Očitano: Prenos na račun'}).waitFor();
   assert.equal(await fiscal.locator('[name="pfrNumber"]').inputValue(),'TEST0001-TEST0002-904');
   for(const name of ['confirmed','originalUnchanged','advanceResolved'])assert.equal(await fiscal.locator('[name="'+name+'"]').isChecked(),false);
   assert.equal(requests.filter(r=>r.method==='POST').length,0);
