@@ -26,6 +26,7 @@ try {
     await page.goto(host+'/admin.html');assert.equal(h.mm.requests.length,0);
     assert.equal(await page.locator('[data-minimax-stock-section]').isVisible(),false);
     await page.locator('[data-admin-token]').fill('synthetic-admin-token-for-tests-only');await page.locator('[data-admin-login-form] button').click();
+    await page.locator('[data-workspace-go="stock"]').click();
     const section=page.locator('[data-minimax-stock-section]'),button=section.locator('[data-minimax-stock-read]'),message=section.locator('[data-minimax-stock-message]');
     await section.waitFor();assert.equal(h.mm.requests.length,0,'No automatic stock calls at login');
     const before=JSON.stringify(h.sql.prepare('SELECT * FROM checkout_stock').all());

@@ -49,7 +49,7 @@ try {
       return route.fulfill({body:fs.readFileSync(file),contentType:file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'image/png'});
     });
     await page.goto(host+'/admin.html');
-    await page.locator('[data-admin-token]').fill('synthetic-admin-token-for-tests-only');await page.locator('[data-admin-login-form] button').click();
+    await page.locator('[data-admin-token]').fill('synthetic-admin-token-for-tests-only');await page.locator('[data-admin-login-form] button').click();await page.locator('[data-workspace-go="stock"]').click();
     await page.locator('[data-probe-admit=PAKET]').waitFor();await page.locator('[data-intake-action=open]').waitFor();
     await page.locator('[data-probe-admit=PAKET]').click();await page.waitForFunction(()=>document.querySelector('[data-probe-message]').textContent.includes('pauzirana'));
     assert.equal(h.sql.prepare('SELECT count(*) n FROM checkout_admissions').get().n,0);
@@ -66,10 +66,10 @@ try {
     assert.equal(h.sql.prepare("SELECT remaining FROM checkout_stock WHERE sku='10086'").get().remaining,8);
     await page.locator('[data-mm-create]').click();await page.locator('[data-mm-verify]').waitFor();assert.equal(posts,4);
     const invoice=h.sql.prepare('SELECT external_id FROM minimax_drafts WHERE order_id=?').get(id).external_id;
-    await page.reload();await page.locator('[data-probe-admit=PAKET]').waitFor();await page.locator('[data-order-id="'+id+'"]').click();await page.locator('[data-mm-verify]').waitFor();
+    await page.reload();await page.locator('[data-order-id="'+id+'"]').click();await page.locator('[data-mm-verify]').waitFor();
     await page.locator('[data-mm-verify]').click();await page.locator('[data-mm-verify]:enabled').waitFor();assert.equal(posts,4);
     assert.match(await page.locator('[data-minimax-panel]').textContent(),new RegExp(String(invoice)));
-    await page.locator('[data-intake-action=pause]').click();await page.locator('[data-quota-form] [name=reason]').fill('Pauza posle probnog prenosa');await page.locator('[data-quota-form] [type=submit]').click();await page.locator('[data-quota-review] [name=confirmed]').check();await page.locator('[data-quota-review] [type=submit]').click();await page.locator('[data-intake-action=open]').waitFor();
+    await page.locator('[data-workspace-go="stock"]').click();await page.locator('[data-intake-action=pause]').click();await page.locator('[data-quota-form] [name=reason]').fill('Pauza posle probnog prenosa');await page.locator('[data-quota-form] [type=submit]').click();await page.locator('[data-quota-review] [name=confirmed]').check();await page.locator('[data-quota-review] [type=submit]').click();await page.locator('[data-intake-action=open]').waitFor();
     await page.locator('[data-probe-admit=PAKET]').click();await page.waitForFunction(()=>document.querySelector('[data-probe-result=PAKET]').textContent.includes('kvote nisu ponovo umanjene'));
     assert.equal(h.sql.prepare('SELECT count(*) n FROM checkout_admissions').get().n,1);assert.equal(posts,4);
     const overflow=await page.locator('[data-probe-section]').evaluate(el=>el.scrollWidth>el.clientWidth+1);assert.equal(overflow,false,'No mobile overflow in probe controls');

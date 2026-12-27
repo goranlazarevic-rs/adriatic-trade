@@ -106,3 +106,85 @@
   .workflow-section-current{padding-left:9px}
   .workflow-step-footer .btn{width:100%}
 }
+
+/* Guided operational workspace — the order view is isolated from auxiliary tools. */
+[data-workspace][hidden],[data-order-pagination][hidden],[data-clear-filters][hidden]{display:none!important}
+.admin-main{width:min(calc(100% - 48px),1520px);padding-top:22px}
+.admin-workspace-nav{display:flex;gap:6px;border-bottom:1px solid #cfdde3;margin-bottom:22px;overflow-x:auto;scrollbar-width:thin}
+.admin-workspace-nav button{appearance:none;border:0;border-bottom:3px solid transparent;background:transparent;color:#435c6c;font:inherit;font-weight:700;white-space:nowrap;padding:12px 17px;cursor:pointer;min-height:48px}
+.admin-workspace-nav button[aria-current="page"]{border-color:#17617e;color:#0e3f67;background:#edf6f9}
+.admin-workspace-nav button:focus-visible,.order-views button:focus-visible,.workflow-nav-item:focus-visible{outline:2px solid #17617e;outline-offset:-3px}
+.order-list-intro h2{color:var(--navy);font-size:1.4rem;line-height:1.2;margin:0}
+.order-list-intro p{color:var(--muted);font-size:.91rem;margin:4px 0 14px}
+.order-views{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px}
+.order-views button{font:inherit;font-size:.84rem;font-weight:700;border:1px solid #d3e0e5;background:#fff;color:#294b61;border-radius:9px;padding:9px 13px;cursor:pointer;min-height:40px}
+.order-views button[aria-pressed="true"]{background:#0e3f67;color:white;border-color:#0e3f67}
+.order-query{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;margin:0}
+.order-query .admin-toolbar-fields{display:flex;flex-direction:column;gap:8px;min-width:0}
+.order-query .admin-search label{font-size:.78rem;letter-spacing:.03em;font-weight:800;color:#435c6c}
+.order-query .admin-search input{width:100%;background:#fff}
+.order-query-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:22px}
+.order-query-actions .btn{min-height:43px;font-size:.82rem}
+.order-advanced{min-width:0}
+.order-advanced summary,.order-secondary-actions summary,.admin-history summary{cursor:pointer;color:#24536c;font-weight:700;font-size:.87rem;padding:10px 0}
+.order-advanced-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;padding:12px;background:#fff;border:1px solid #d7e3e7;border-radius:10px}
+.order-filter-state{display:flex;align-items:center;gap:8px;justify-content:space-between;margin:7px 0 12px;flex-wrap:wrap}
+.order-filter-state p{color:#526576;font-size:.82rem;margin:0;min-width:0;overflow-wrap:anywhere}
+.order-queues{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 16px;border-top:1px solid #dce6ea;padding-top:10px}
+.order-queues h3{margin:0;color:#526576;font-size:.81rem}
+.order-queues .admin-action-row{margin:0;gap:6px}
+.order-queues .btn{font-size:.75rem;min-height:34px;padding:7px 11px}
+.admin-layout{grid-template-columns:minmax(300px, .78fr) minmax(0,1.9fr);gap:18px}
+.admin-order-card{padding:15px 15px;gap:6px;border-left:3px solid transparent}
+.admin-order-card.active{border-left-color:#17617e;background:#eaf4f8}
+.admin-order-top{flex-wrap:wrap;gap:5px}
+.admin-order-id{font-size:.83rem;overflow-wrap:anywhere}
+.admin-order-card .status-chip{letter-spacing:0;text-transform:none;white-space:normal;font-size:.73rem}
+.order-card-status{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:.76rem;overflow-wrap:anywhere}
+.payment-pill{display:inline-flex;align-items:center;border:1px solid #ebdcb9;background:#fff7df;color:#745411;border-radius:5px;padding:3px 7px;font-size:.72rem;font-weight:700;line-height:1.3}
+.payment-paid{border-color:#c5dfcd;color:#30613c;background:#eaf6ed}
+.payment-refunded{border-color:#ddd1dc;color:#774d76;background:#f4edf4}
+.order-pagination{display:flex;justify-content:space-between;align-items:center;gap:5px;padding:10px;border-top:1px solid #dbe6eb;color:#526576;font-size:.78rem}
+.order-pagination .btn{font-size:.74rem;min-height:34px;padding:6px 9px}
+.admin-detail-panel{scroll-margin-top:104px}
+.admin-detail-head{padding:18px 22px;gap:12px}
+.order-head-customer{color:#4a6575;font-size:.90rem;margin:4px 0 0;font-weight:600}
+.order-head-status{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.order-overview-strip{display:flex;flex-wrap:wrap;gap:8px 22px;padding:12px 14px;border:1px solid #dae6ea;border-radius:11px;margin-bottom:15px;background:#f7fafb}
+.order-overview-strip>div{flex:1 1 145px;min-width:0}
+.order-overview-strip span{display:block;font-size:.74rem;color:#526576;margin-bottom:3px}
+.order-overview-strip strong{display:block;color:#183f56;font-size:.84rem;overflow-wrap:anywhere}
+.order-workflow-nav{padding:14px;border-radius:12px}
+.order-workflow-nav ol{grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.workflow-nav-item{min-height:70px;padding:8px 5px;flex-direction:column;align-items:center;text-align:center;gap:4px}
+.workflow-nav-item strong{font-size:.79rem}
+.workflow-nav-item small{font-size:.64rem;line-height:1.2}
+.workflow-nav-item:disabled{cursor:not-allowed;background:#f5f7f8;color:#6a7b84;opacity:.8}
+.workflow-nav-item:disabled .workflow-num{background:#eef1f3}
+.workflow-num{width:27px;height:27px}
+.workflow-nav-head h3{font-size:1rem}
+.workflow-nav-head [data-workflow-current]{font-weight:700;color:#225c74;margin:3px 0 0}
+.workflow-selected{outline:2px solid #17617e;outline-offset:0}
+.workflow-step-footer:empty{display:none}
+.order-workflow-step{padding:19px;margin-top:14px}
+.workflow-section-current{padding-left:16px}
+.workflow-step-head h3{font-size:1.14rem}
+.order-primary-action{padding:14px 0 0;border-top:1px solid #dce8eb;margin-top:16px}
+.order-primary-action .btn,.order-workflow-step .admin-ship-form>.wide:last-child>.btn-primary{min-height:46px}
+.order-payment-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:12px 0;background:#f1f6f8;border-radius:8px;color:#254e63;font-size:.85rem;overflow-wrap:anywhere}
+.operation-group{margin-top:12px;background:#fff}
+.order-secondary-actions,.admin-history{border:1px solid #dce6ea;border-radius:10px;padding:0 12px;margin:12px 0;background:#fafcfd}
+.order-secondary-actions[open],.admin-history[open]{padding-bottom:12px}
+.order-secondary-actions .admin-box{margin:7px 0;background:#fff}
+.order-secondary-actions .admin-actions{margin-top:8px}
+.admin-history{margin:16px 0 0}
+.admin-history .admin-events{margin-top:0}
+.admin-alert:not(.hidden){position:fixed;right:20px;bottom:20px;z-index:1500;max-width:min(520px,calc(100vw - 40px));box-shadow:0 10px 28px #1c385325}
+.admin-detail-body .admin-box,
+.admin-detail-body form{min-width:0}
+.admin-detail-body input,.admin-detail-body select,.admin-detail-body textarea{min-width:0;max-width:100%}
+@media(max-width:1000px){.admin-layout{grid-template-columns:minmax(245px,.8fr) minmax(0,1.7fr)}.order-query{grid-template-columns:1fr}.order-query-actions{padding-top:0}.order-query-actions .btn{min-height:38px}}
+@media(max-width:850px){.admin-layout{grid-template-columns:1fr}.admin-orders-panel{position:static;max-height:330px}.admin-main{width:min(calc(100% - 28px),1520px)}.admin-detail-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:620px){.admin-main{width:calc(100% - 20px);padding-top:10px}.admin-workspace-nav{margin-bottom:12px}.admin-workspace-nav button{font-size:.8rem;padding:9px 12px}.order-views{gap:5px;margin-bottom:11px}.order-views button{padding:7px 9px;font-size:.74rem;min-height:36px}.order-query-actions .btn{font-size:.75rem;min-height:36px}.order-queues{display:block}.order-queues h3{margin-bottom:5px}.admin-detail-grid{grid-template-columns:1fr}.admin-detail-head{padding:13px}.admin-detail-head h2{font-size:1.12rem;overflow-wrap:anywhere}.admin-detail-head>div:first-child{min-width:0}.admin-detail-body{padding:10px}.order-overview-strip{padding:9px;gap:9px}.order-overview-strip>div{flex-basis:130px}.order-workflow-nav{padding:8px}.order-workflow-nav ol{gap:4px}.workflow-nav-item{min-height:56px;padding:5px 2px}.workflow-nav-item strong{font-size:.66rem}.workflow-nav-item small{display:none}.workflow-num{width:24px;height:24px;font-size:.76rem}.order-workflow-step{padding:12px}.workflow-section-current{padding-left:9px}.workflow-step-head h3{font-size:.97rem}.order-advanced-grid{grid-template-columns:1fr}.order-pagination .btn{min-height:38px}}
+[data-order-outside][hidden]{display:none!important}
+.order-overview-strip .payment-pill{white-space:normal}

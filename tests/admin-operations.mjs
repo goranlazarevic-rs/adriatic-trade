@@ -50,7 +50,7 @@ const uiSource=fs.readFileSync('assets/js/admin.js','utf8');
 const formSource=uiSource.slice(uiSource.indexOf('  function operationsForm('),uiSource.indexOf('  function printLabel('));
 const ui=vm.createContext({opsLabels:{unpaid:'Nenaplaćena'},esc:v=>String(v??'').replaceAll('<','&lt;'),row:(k,v)=>`${k}: ${String(v).replaceAll('<','&lt;')}`});vm.runInContext(formSource,ui);
 for(const status of ['rejected','cancelled']){const html=ui.operationsForm({status,operations:{internalNote:'<script>test</script>',paymentStatus:'unpaid'}});assert.match(html,/zaključana/);assert.doesNotMatch(html,/<(?:input|select|textarea|button|form)\b/);assert.doesNotMatch(html,/<script>/);assert.match(html,/Obustavljena/);}
-assert.match(ui.operationsForm({status:'confirmed',operations:{}}),/data-operations/);
+assert.match(ui.operationsForm({status:'confirmed',operations:{}},'review'),/data-operations/);
 console.log('PASS: rejected/cancelled read-only UI; active order form preserved.');
 
 // Courier exports: readiness, immutable snapshots, retry, concurrent requests and global counts.
@@ -87,3 +87,30 @@ const overview=(await (await ctx.runAdmin(new Request('https://test/admin/attent
 assert.equal(overview.newOrders,1);assert.equal(overview.prepare,1);assert.equal(overview.exportReady,0);
 for(const [key,expected] of [['new',1],['prepare',1],['export',0]])assert.equal((await (await ctx.runAdmin(new Request('https://test/admin/orders?attention='+key))).json()).orders.length,expected);
 console.log('PASS: authenticated export endpoints, ineligible status exclusions and action filters.');
+
+// Guided list filters are applied before pagination, including historical shipments.
+for(const [id,status,fulfillment,paymentStatus,tracking] of [
+ ['OLDER-SHIP','shipped','ready','unpaid','BEX-OLD-001'], // old data: shipped_at reconciles ready
+ ['OLDER-PAID','shipped','delivered','paid','BEX-OLD-002'],
+ ['OLDER-RETURN','shipped','returned','refunded','BEX-OLD-003']
+]){
+ sqlite.prepare("INSERT INTO orders SELECT ?, ?, '2025-01-01T10:00:00Z',updated_at,?,customer_first_name,customer_last_name,customer_email,customer_phone,delivery_method,address,postal_code,city,note,payment,items_json,goods_total,shipping,total,business_email_sent,customer_email_sent,NULL,'2025-01-01T12:00:00Z','BEX',?,NULL,NULL,NULL FROM orders WHERE id='AT-TEST'").run(id,id,status,tracking);
+ sqlite.prepare('INSERT INTO order_operations(order_id,data_json) VALUES (?,?)').run(id,JSON.stringify({fulfillment,paymentStatus,paymentReference:'SAVED-REF'}));
+}
+const listPage=async q=>(await (await ctx.runAdmin(new Request('https://test/admin/orders?'+q))).json());
+const snapshot=()=>JSON.stringify(['orders','order_operations','order_events','courier_export_orders'].map(table=>sqlite.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()));
+const beforeList=snapshot();
+const page1=await listPage('limit=100'),page2=await listPage('limit=100&offset=100');
+assert.equal(page1.listingVersion,2);assert.equal(page1.orders.length,100);assert.equal(page1.hasMore,true);assert.equal(page2.hasMore,false);
+assert.equal(new Set([...page1.orders,...page2.orders].map(x=>x.id)).size,page1.orders.length+page2.orders.length);
+assert.equal(page1.orders.some(x=>x.id==='OLDER-SHIP'),false);
+assert.equal((await listPage('view=shipped')).orders.length,3);
+assert.deepEqual((await listPage('ops=shipped')).orders.map(x=>x.id),['OLDER-SHIP']);
+assert.deepEqual((await listPage('view=settled')).orders.map(x=>x.id),['OLDER-PAID']);
+assert.deepEqual((await listPage('view=unpaid')).orders.map(x=>x.id),['OLDER-SHIP']);
+assert.ok((await listPage('view=exceptions')).orders.some(x=>x.id==='OLDER-RETURN'));
+assert.deepEqual((await listPage('q=BEX-OLD-001')).orders.map(x=>x.id),['OLDER-SHIP']);
+assert.deepEqual((await listPage('q=OLDER-PAID')).orders.map(x=>x.id),['OLDER-PAID']);
+assert.ok((await listPage('q=Changed%20Kupac')).orders.length>0);
+assert.equal(snapshot(),beforeList,'Read-only listing must not modify historical data or audit events');
+console.log('PASS: stable pagination, filters before limit, history/tracking/name search, no data changes.');

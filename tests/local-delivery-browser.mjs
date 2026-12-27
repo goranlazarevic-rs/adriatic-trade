@@ -49,6 +49,7 @@ try{
        return {document:{title:'',body:{}},closed:false,location:{replace(url){window.testDispatchNoteUrl=url}},close(){}};
       };
      });
+     await page.getByText('Otpremnica / priprema dokumenata za pregled',{exact:true}).click();
      await page.getByRole('button',{name:'Štampaj otpremnicu',exact:true}).click();
      await page.waitForFunction(()=>Boolean(window.testDispatchNoteUrl));
      const pdf=await page.evaluate(async()=>{
@@ -128,6 +129,7 @@ try{
    }else assert.equal(scheduleEmail.attachments,undefined);
    const resend=page.locator('[data-workflow-step="2"] [data-resend-ips]');
    if(atHandover){
+    await page.locator('[data-workflow-nav] [data-workflow-go="2"]').click();
     await resend.waitFor();
     const beforeResend=await h.get(id);const emailCount=h.state.emails.length;
     h.state.qr='ok';
@@ -139,6 +141,7 @@ try{
     assert.deepEqual((await h.get(id)).operations,beforeResend.operations);
     assert.equal(await resend.isDisabled(),true);
    }else if(mode.startsWith('bank'))assert.equal(await resend.count(),0);
+   await page.locator('[data-workflow-nav] [data-workflow-go="4"]').click();
    const before=calls.filter(c=>c.path.endsWith('/local-delivered')).length;
    await delivered.locator('button[type="submit"]').click();assert.equal(calls.filter(c=>c.path.endsWith('/local-delivered')).length,before);assert.equal((await h.get(id)).operations.paymentStatus,'unpaid');
    await delivered.locator('[name="remittanceDate"]').fill(today);await delivered.locator('[name="paymentReference"]').fill('TEST IZVOD 42 / stavka 3');await delivered.locator('[name="paymentConfirmed"]').check();
