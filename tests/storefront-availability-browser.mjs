@@ -106,7 +106,11 @@ try{
   for(const [field,value] of Object.entries({'Ime':'Test','Prezime':'Kupac','email':'test@example.com','Telefon':'060000000','Adresa':'Test 1','Postanski broj':'21000','Mesto':'Novi Sad'})){
    await form.locator('[name="'+field+'"]').fill(value);
   }
-  await form.getByRole('checkbox').check();
+  const copy=form.getByRole('checkbox',{name:/Želim i štampanu kopiju/});
+  assert.equal(await copy.isChecked(),false);
+  assert.equal(await copy.evaluate(el=>el.required),false);
+  if(width===390)await copy.check();
+  await form.getByRole('checkbox',{name:/Pročitao/}).check();
   await form.locator('[data-order-submit]').click();
   await page.waitForURL('**/hvala.html?order=*');
   const orders=h.sql.prepare('SELECT shipping,total FROM orders').all();
@@ -114,6 +118,8 @@ try{
   assert.equal(orders[0].shipping,438);
   assert.equal(orders[0].total,2137);
   assert.equal(h.state.emails.length,2);
+  assert.equal(h.sql.prepare("SELECT note FROM order_events WHERE event_type='receipt_delivery'").get().note,
+    width===390?'E-mail i štampana kopija':'E-mail');
 
   await page.goto(local+'/proizvodi.html');
   await page.locator('[data-add-cart="10086"]').filter({hasText:'Nema na stanju'}).waitFor();
