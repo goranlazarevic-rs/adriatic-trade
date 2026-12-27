@@ -18,7 +18,7 @@ try{for(const width of [1440,390,320]){
       assert.equal(r.method(),'GET');return route.fulfill({status:200,headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'},body:JSON.stringify({ok:true,pdf:{filename:'synthetic-original.pdf',data:fs.readFileSync('tests/fixtures/fiscal-synthetic.base64','utf8').trim()}})});
     }
     const response=await h.ctx.run(new Request(r.url(),{method:r.method(),headers:requestHeaders,...(['GET','HEAD'].includes(r.method())?{}:{body:r.postDataBuffer()})}));
-    if(width===1440&&u.pathname.endsWith('/confirm')&&response.ok){
+    if(width===1440&&(/\/(confirm|operations)$/.test(u.pathname)||u.pathname==='/admin/orders/'+id)&&response.ok){
       const data=await response.json();data.order.minimaxSaleDraft={status:'verified',connected:true,reference:'WEBSHOP:'+id,link:null};
       return route.fulfill({status:response.status,headers:{...Object.fromEntries(response.headers),'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
     }
@@ -28,14 +28,13 @@ try{for(const width of [1440,390,320]){
   const nav=page.locator('[data-workflow-nav]');
   assert.equal(await nav.locator('[data-workflow-go]').count(),5);
   assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'1');
-  await nav.locator('[data-workflow-compact]').check();
-  await nav.locator('[data-workflow-go="3"]').click();
+  assert.equal(await nav.locator('[data-workflow-go="3"]').isDisabled(),true);
   assert.equal(await page.locator('[data-workflow-step]:visible').count(),1);
-  assert.equal(await page.locator('[data-workflow-step="3"]').isVisible(),true);
+  assert.equal(await page.locator('[data-workflow-step="1"]').isVisible(),true);
   assert.equal((await h.get(id)).status,'new');
   await nav.locator('[data-workflow-go="1"]').click();
-  await nav.locator('[data-workflow-compact]').uncheck();
-  await page.locator('[data-confirm]').click();const fiscal=page.locator('[data-fiscal-form]');await fiscal.waitFor();assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'2');
+  await page.locator('[data-confirm]').click();await page.locator('[data-mark-ready]').waitFor();assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'2');
+  await page.locator('[data-mark-ready]').click();const fiscal=page.locator('[data-fiscal-form]');await fiscal.waitFor();assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'3');assert.equal(await page.locator('[data-workflow-step]:visible').count(),1);
   assert.equal(await page.locator('[data-workflow-step="3"] [data-fiscal-form]').count(),1);
   const shipping=page.locator('[data-ship-form]');assert.equal(await shipping.locator('button[type="submit"]').isDisabled(),true);
   assert.equal(await page.locator('[data-fiscal-invoice-rows] tbody tr').count(),2);assert.match(await page.locator('[data-fiscal-invoice-rows]').textContent(),/299,00 RSD/);
@@ -73,22 +72,31 @@ try{for(const width of [1440,390,320]){
   // Position the actual button immediately, then retain Playwright's normal click checks.
   await fiscal.locator('button[type="submit"]').evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}));
   h.state.email='error';await fiscal.locator('button[type="submit"]').click();await page.locator('[data-fiscal-panel]').getByText('Email čeka slanje',{exact:true}).waitFor();assert.equal(await shipping.locator('button[type="submit"]').isDisabled(),true);
-  h.state.email='ok';await page.locator('[data-email-retry]').click();await page.locator('[data-fiscal-panel]').getByText('Email servis je prihvatio PDF',{exact:true}).waitFor();assert.equal(await shipping.locator('button[type="submit"]').isEnabled(),true);
+  h.state.email='ok';await page.locator('[data-email-retry]').click();await page.locator('[data-workflow-step="4"]').waitFor();await nav.locator('[data-workflow-go="3"]').click();await page.locator('[data-fiscal-panel]').getByText('Email servis je prihvatio PDF',{exact:true}).waitFor();assert.equal(await shipping.locator('button[type="submit"]').isEnabled(),true);
   assert.equal(Boolean((await h.get(id)).fiscalControl.sale.portalReview),width===1440);
   if(width===390){
     const late=page.locator('[data-review-only]');await late.locator('..').locator('summary').click();await late.locator('[data-fiscal-review-toggle]').check();const review=reviewFields();
     await late.locator('[name="receipt"]').setInputFiles({name:'synthetic-fiscal.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\nSYNTHETIC FORMAT FIXTURE')});
     for(const key of ['verificationUrl','verifiedTaxId'])await late.locator('[name="'+key+'"]').fill(review[key]);await late.locator('[name="documentType"]').selectOption(review.documentType);
     for(const key of ['portalChecked','itemsChecked','paymentChecked','originalUnchanged','confirmed'])await late.locator('[name="'+key+'"]').check();
-    await late.locator('[name="reason"]').fill('Synthetic optional review after recording');await late.locator('button[type="submit"]').click();await page.getByText('Ručno evidentirana',{exact:true}).waitFor();
+    await late.locator('[name="reason"]').fill('Synthetic optional review after recording');await late.locator('button[type="submit"]').click();await page.locator('[data-workflow-step="4"]').waitFor();await nav.locator('[data-workflow-go="3"]').click();await page.getByText('Ručno evidentirana',{exact:true}).waitFor();
     assert.equal((await h.get(id)).fiscalControl.sale.portalReview.mode,'manual');
   }
   assert.equal((await h.get(id)).status,'confirmed');assert.equal(h.state.emails.filter(e=>e.subject.startsWith('Fiskalni')).length,2,'One failed attempt and one same-key retry');
   if(process.env.QA_SCREENSHOT_DIR){fs.mkdirSync(process.env.QA_SCREENSHOT_DIR,{recursive:true});await page.locator('[data-admin-detail]').screenshot({path:process.env.QA_SCREENSHOT_DIR+'/first-sale-'+width+'.png'});}
+  await nav.locator('[data-workflow-go="4"]').click();
   await shipping.locator('[name="courier"]').fill('Synthetic courier');await shipping.locator('[name="trackingNumber"]').fill('SYNTHETIC-903');await shipping.locator('button[type="submit"]').click();await page.getByRole('heading',{name:'Pošiljka je poslata'}).waitFor();
   assert.equal((await h.get(id)).status,'shipped');
   assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'5');
   assert.equal(await page.locator('[data-workflow-step="3"] [data-receipt]').count(),1);
   assert.equal(await page.locator('[data-receipt]').count(),1);assert.equal(h.state.emails.at(-1).attachments,undefined);assert.deepEqual(errors,[]);assert.ok(await page.locator('body').evaluate(el=>el.scrollWidth<=innerWidth+1));
+  const beforeSearch=await h.get(id);
+  await page.locator('[data-attention="export"]').click();await page.locator('[data-admin-orders]').getByText('Nema porudžbina za izabrani prikaz.').waitFor();
+  await page.locator('[data-admin-search]').fill('SYNTHETIC-903');await page.locator('[data-order-id="'+id+'"]').waitFor();
+  await page.locator('[data-order-view="shipped"]').click();await page.locator('[data-order-id="'+id+'"]').waitFor();
+  await page.locator('[data-order-id="'+id+'"]').click();await page.locator('[data-workflow-step="5"]').waitFor();
+  assert.equal(await page.locator('[data-workflow-step]:visible').count(),1);assert.match(await page.locator('.order-overview-strip').textContent(),/SYNTHETIC-903/);
+  assert.deepEqual(await h.get(id),beforeSearch,'Filtering and reopening a historical shipment never change it');
+  if(process.env.QA_SCREENSHOT_DIR){await page.screenshot({path:process.env.QA_SCREENSHOT_DIR+'/guided-orders-'+width+'.png',fullPage:true});}
   await page.close();console.log(`PASS first-sale browser ${width}px: confirm -> original fiscal PDF -> blocked pending email -> retry -> manual courier handoff; no overflow or page errors`);
 }}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

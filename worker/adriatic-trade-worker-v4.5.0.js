@@ -462,7 +462,9 @@ async function handleAdmin(request, env, url, origin, ctx) {
   if (request.method === "GET" && url.pathname === "/admin/orders") {
     const status = clean(url.searchParams.get("status"), 20).toLowerCase();
     const q = clean(url.searchParams.get("q"), 100);
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(url.searchParams.get("limit"))) || 50));
+    const rawOffset=Number(url.searchParams.get("offset")||0);
+    const offset=Number.isSafeInteger(rawOffset)&&rawOffset>=0?rawOffset:0;
 
     const conditions = [];
     const params = [];
@@ -471,9 +473,9 @@ async function handleAdmin(request, env, url, origin, ctx) {
       params.push(status);
     }
     if (q) {
-      conditions.push("(id LIKE ? OR customer_first_name LIKE ? OR customer_last_name LIKE ? OR customer_email LIKE ? OR customer_phone LIKE ? OR tracking_number LIKE ?)");
+      conditions.push("(id LIKE ? OR customer_first_name LIKE ? OR customer_last_name LIKE ? OR (customer_first_name || ' ' || customer_last_name) LIKE ? OR customer_email LIKE ? OR customer_phone LIKE ? OR tracking_number LIKE ?)");
       const needle = `%${q}%`;
-      params.push(needle, needle, needle, needle, needle, needle);
+      params.push(needle, needle, needle, needle, needle, needle, needle);
     }
 
     for (const [key,op] of [['from','>='],['to','<=']]) {
@@ -483,15 +485,41 @@ async function handleAdmin(request, env, url, origin, ctx) {
     const attention=url.searchParams.get('attention');
     const actions={new:"orders.status='new'",prepare:"orders.status='confirmed' AND COALESCE(json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.fulfillment'),'pending')='pending'",export:"orders.status='confirmed' AND json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.fulfillment')='ready' AND NOT EXISTS(SELECT 1 FROM courier_export_orders WHERE order_id=orders.id)",unpaid:"orders.status='shipped' AND COALESCE(json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.paymentStatus'),'unpaid')='unpaid'"};
     if(actions[attention])conditions.push(attention==='export'?`(${actions[attention]}) AND ${excludeLocal}`:actions[attention]);
+    // Read-only listing filters, evaluated before LIMIT. Match rowToOrder's legacy
+    // defaults and shipped_at reconciliation; never rewrite operational data.
+    const opsJson="(SELECT data_json FROM order_operations WHERE order_id=orders.id)";
+    const opField=key=>`json_extract(CASE WHEN json_valid(${opsJson}) THEN ${opsJson} ELSE '{}' END,'$.${key}')`;
+    const rawFulfillment=`COALESCE(${opField('fulfillment')},CASE WHEN shipped_at IS NOT NULL AND shipped_at<>'' THEN 'shipped' ELSE 'pending' END)`;
+    const fulfillment=`(CASE WHEN shipped_at IS NOT NULL AND shipped_at<>'' AND ${rawFulfillment} IN ('pending','ready') THEN 'shipped' ELSE ${rawFulfillment} END)`;
+    const payment=`COALESCE(${opField('paymentStatus')},'unpaid')`;
+    const nonterminal="orders.status NOT IN ('rejected','cancelled')";
+    const localOrder="EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type IN ('local_delivery_approved','local_pickup_approved'))";
+    const prepared=`(CASE WHEN ${localOrder} THEN (COALESCE(${opField('localDelivery.scheduledAt')},'')<>'' OR COALESCE(${opField('localDelivery.notifiedAt')},'')<>'') ELSE ${fulfillment}='ready' END)`;
+    const views={
+      new:"orders.status='new'",
+      prepare:`orders.status='confirmed' AND NOT ${prepared}`,
+      ready:`orders.status='confirmed' AND ${prepared}`,
+      shipped:"orders.status='shipped'",
+      unpaid:`orders.status='shipped' AND ${payment}='unpaid'`,
+      settled:`orders.status='shipped' AND ${fulfillment}='delivered' AND ${payment}='paid'`,
+      exceptions:`(orders.status IN ('rejected','cancelled') OR ${fulfillment} IN ('returned','failed') OR ${payment}='refunded')`
+    };
+    const view=url.searchParams.get('view');
+    if(Object.hasOwn(views,view))conditions.push(views[view]);
+    const ops=url.searchParams.get('ops');
+    if(ops==='risk')conditions.push(nonterminal,`EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='security_flag') AND COALESCE(${opField('riskReview')},'pending')='pending'`);
+    else if(ops==='unpaid')conditions.push(nonterminal,`${payment}='unpaid'`);
+    else if(['ready','shipped','delivered','returned','failed'].includes(ops)){conditions.push(nonterminal,`${fulfillment}=?`);params.push(ops);}
     const source=url.searchParams.get('source');
     if(source==='unknown'||MARKETING_SOURCES.has(source)){
       conditions.push(`COALESCE((SELECT CASE WHEN json_valid(note) THEN json_extract(note,'$.source') END FROM order_events WHERE order_id=orders.id AND event_type='marketing_attribution' ORDER BY id ASC LIMIT 1),'unknown')=?`);
       params.push(source);
     }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const stmt = env.DB.prepare(`SELECT orders.*, (SELECT data_json FROM order_operations WHERE order_id=orders.id) AS operations_json, EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='security_flag') AS security_flagged, ${ATTRIBUTION_SQL} AS marketing_attribution FROM orders ${where} ORDER BY created_at DESC LIMIT ?`).bind(...params, limit);
+    const stmt = env.DB.prepare(`SELECT orders.*, (SELECT data_json FROM order_operations WHERE order_id=orders.id) AS operations_json, EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='security_flag') AS security_flagged, ${ATTRIBUTION_SQL} AS marketing_attribution FROM orders ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).bind(...params, limit+1, offset);
     const result = await stmt.all();
-    return json({ ok: true, orders: (result.results || []).map(rowToOrder) }, 200, origin);
+    const rows=result.results||[];
+    return json({ ok: true, orders: rows.slice(0,limit).map(rowToOrder), listingVersion:2, hasMore:rows.length>limit, offset }, 200, origin);
   }
 
   const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|ips-qr-resend|email-retry|minimax-draft|minimax-sale-draft|fiscal-import|fiscal|fiscal-review))?$/);

@@ -31,6 +31,7 @@ try{
   try{
    await page.goto(`http://127.0.0.1:${server.address().port}/admin.html`);assert.equal(posts.length,0);
    await page.locator('[data-admin-token]').fill('synthetic-admin-token-for-tests-only');await page.locator('[data-admin-login-form] button').click();
+    await page.locator('[data-workspace-go="stock"]').click();
    await page.locator('[data-quota-sku="10306"]').waitFor();
    const section=page.locator('.admin-availability'),message=page.locator('[data-availability-message]');
    assert.match(await section.textContent(),/Prodaja je PAUZIRANA/);assert.equal(await section.locator('.availability-product').count(),5);

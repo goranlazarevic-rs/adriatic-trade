@@ -58,6 +58,7 @@ try{
     assert.equal(calls.length,0,'No API access before authentication');
     await page.locator('[data-admin-token]').fill('synthetic-admin-token-for-tests-only');
     await page.locator('[data-admin-login-form] button').click();
+    await page.locator('[data-workspace-go="inquiries"]').click();
     await page.locator('[data-inquiry-list] tbody tr').nth(4).waitFor();
     await page.locator('[data-confirm]').waitFor(); // Existing order details still load.
     const section=page.locator('.admin-inquiries');

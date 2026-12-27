@@ -23,7 +23,7 @@ try{
     await h.add('AT-20261220-TEST02',{status:'confirmed'});
     const before=await h.get(id);
     const page=await browser.newPage({viewport:{width,height}}),calls=[],errors=[];
-    page.on('pageerror',e=>errors.push(e.message));
+    page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
     await page.route('https://**/*',async route=>{
       const r=route.request(),url=new URL(r.url());
       if(url.hostname!=='adriatic-trade-orders.lakifinance.workers.dev')return route.abort();

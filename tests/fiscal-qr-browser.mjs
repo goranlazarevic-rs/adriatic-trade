@@ -19,7 +19,7 @@ const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXEC
 try{
  for(const [width,payment] of [[1440,'Lična dostava — IPS pri preuzimanju'],[390,'Lična dostava — uplata na račun (NBS IPS QR)'],[320,'Lična dostava — IPS na račun']]){
   const h=harness();h.ctx.env.FIRST_SALE_MODE='manual-minimax';
-  const id=await h.add('AT-20261223-QRTEST',{local:true,status:'confirmed',payment,operations:{localDelivery:schedule}});
+  const id=await h.add('AT-20261223-QRTEST',{local:true,status:'confirmed',payment,operations:{localDelivery:{...schedule,scheduledAt:"2026-12-23T08:00:00Z"}}});
   const before=await h.get(id);
   assert.equal(before.total,598);
   const beforeEmails=h.state.emails.length,requests=[],errors=[];
