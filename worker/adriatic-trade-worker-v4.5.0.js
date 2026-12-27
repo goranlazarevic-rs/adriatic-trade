@@ -227,6 +227,12 @@ export default {
 
 // Optional marketing metadata: no raw URL, referrer, click ID, cookie or contact data.
 const MARKETING_SOURCES=new Set(['instagram_paid','instagram_organic','instagram_unmarked','facebook_paid','facebook_organic','facebook_unmarked','google_paid','google_organic','google_unmarked','meta_unmarked','other','direct_unmarked']);
+const RECEIPT_SQL="(SELECT note FROM order_events WHERE order_id=orders.id AND event_type='receipt_delivery' ORDER BY id ASC LIMIT 1)";
+const COPY_REQUEST='E-mail i štampana kopija';
+const EMAIL_ONLY='E-mail';
+function receiptChoice(note){
+  return note===COPY_REQUEST?true:note===EMAIL_ONLY?false:null;
+}
 const ATTRIBUTION_SQL="(SELECT note FROM order_events WHERE order_id=orders.id AND event_type='marketing_attribution' ORDER BY id ASC LIMIT 1)";
 function normalizeAttribution(raw) {
   if(!raw||raw.consent!==true||typeof raw.source!=='string'||!MARKETING_SOURCES.has(raw.source))return null;
@@ -516,7 +522,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
       params.push(source);
     }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const stmt = env.DB.prepare(`SELECT orders.*, (SELECT data_json FROM order_operations WHERE order_id=orders.id) AS operations_json, EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='security_flag') AS security_flagged, ${ATTRIBUTION_SQL} AS marketing_attribution FROM orders ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).bind(...params, limit+1, offset);
+    const stmt = env.DB.prepare(`SELECT orders.*, (SELECT data_json FROM order_operations WHERE order_id=orders.id) AS operations_json, EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type='security_flag') AS security_flagged, ${ATTRIBUTION_SQL} AS marketing_attribution, ${RECEIPT_SQL} AS receipt_delivery FROM orders ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).bind(...params, limit+1, offset);
     const result = await stmt.all();
     const rows=result.results||[];
     return json({ ok: true, orders: rows.slice(0,limit).map(rowToOrder), listingVersion:2, hasMore:rows.length>limit, offset }, 200, origin);
@@ -1435,7 +1441,7 @@ function stockRequirements(items) {
 
 function orderRequestKey(order) {
   const c=order.customer,d=order.delivery;
-  return JSON.stringify([c.firstName,c.lastName,c.email,c.phone,d.method,d.address||"",d.postalCode,d.city,d.note||"",
+  return JSON.stringify([c.firstName,c.lastName,c.email,c.phone,d.method,d.address||"",d.postalCode,d.city,d.note||"",order.printedReceiptCopy===true,
     order.items.map(({sku,qty})=>[sku,qty]).sort(([a],[b])=>a.localeCompare(b))]);
 }
 
@@ -1474,6 +1480,8 @@ async function admitOrder(db, order) {
     db.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) VALUES (?,'created',?,?)")
       .bind(order.id,"Porudžbina primljena uz serversku proveru i izdvajanje prodajne kvote.",order.createdAt)
   ];
+  if (typeof order.printedReceiptCopy==="boolean") statements.push(db.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) VALUES (?,'receipt_delivery',?,?)")
+    .bind(order.id,order.printedReceiptCopy?COPY_REQUEST:EMAIL_ONLY,order.createdAt));
   if (order.securityFlags?.length) statements.push(db.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) VALUES (?,'security_flag',?,?)")
     .bind(order.id,`Bezbednosni signal: ${order.securityFlags.join("; ")}`,order.createdAt));
   await db.batch(statements);
@@ -1502,7 +1510,7 @@ async function acceptOrder(db, order, beforeAdmission=async()=>{}) {
 }
 
 async function getOrderBySubmissionId(db, submissionId) {
-  const row = await db.prepare("SELECT * FROM orders WHERE submission_id = ? LIMIT 1").bind(submissionId).first();
+  const row = await db.prepare(`SELECT orders.*, ${RECEIPT_SQL} AS receipt_delivery FROM orders WHERE submission_id = ? LIMIT 1`).bind(submissionId).first();
   return row ? rowToOrder(row) : null;
 }
 
@@ -1516,6 +1524,7 @@ async function getOrderById(db, id, env=null) {
   order.operationsRevision=operations?.revision || 0;
   const events = await db.prepare("SELECT event_type, note, created_at FROM order_events WHERE order_id = ? ORDER BY id ASC").bind(id).all();
   order.events = events.results || [];
+  order.printedReceiptCopy=receiptChoice(order.events.find(e=>e.event_type==='receipt_delivery')?.note);
   order.attribution=storedAttribution(order.events.find(e=>e.event_type==='marketing_attribution')?.note);
   await ensureNotificationSchema(db);
   const notifications = await db.prepare("SELECT id, status, attempts, last_error FROM notification_outbox WHERE order_id=? AND status NOT IN ('sent','skipped') ORDER BY id").bind(id).all();
@@ -1537,6 +1546,7 @@ function rowToOrder(row) {
   if(row.shipped_at && ['pending','ready'].includes(operations.fulfillment)) operations.fulfillment='shipped';
   return {
     operations, securityFlagged:Boolean(row.security_flagged),
+    printedReceiptCopy:receiptChoice(row.receipt_delivery),
     attribution:storedAttribution(row.marketing_attribution),
     id: row.id,
     submissionId: row.submission_id,
@@ -1587,6 +1597,11 @@ async function safeDbUpdate(db, sql, params) {
   try { await db.prepare(sql).bind(...params).run(); } catch (error) { console.error("D1 update failed", error); }
 }
 
+function receiptNotice(order) {
+  if(order.printedReceiptCopy==null)return "";
+  return infoBlock("Fiskalni račun",order.printedReceiptCopy?"Račun šaljemo e-mailom. Uz robu dobijate i besplatnu štampanu kopiju.":"Račun šaljemo e-mailom.");
+}
+
 function statusConfirmedEmailHtml(order, qrAttached = false) {
   const rows = customerOrderRows(order);
   const qrNotice = qrAttached ? `<p>U prilogu je PNG slika NBS IPS QR koda. Skenirajte je ili je uvezite iz galerije u aplikaciji svoje banke. Pre potvrde proverite primaoca, račun, iznos i poziv na broj prema instrukcijama ispod.</p><p>Ovo su instrukcije za uplatu na račun. NBS IPS QR nije fiskalni račun niti potvrda izvršene uplate. Fiskalni dokument dostavljamo zasebno.</p>` : isIpsLocalPayment(order) ? `<p>IPS QR trenutno nije dostupan. Uplatu izvršite običnim bankarskim transferom prema sledećim instrukcijama.</p>` : "";
@@ -1604,6 +1619,7 @@ function statusConfirmedEmailHtml(order, qrAttached = false) {
     ${summaryTable(rows, order)}
 
     ${customerDeliveryBlock(order)}
+    ${receiptNotice(order)}
 
     ${paymentNotice}
     <div style="margin-top:16px;padding:16px 18px;background:#eef5f8;border:1px solid #d9e7ec;border-radius:12px;color:#40545f;font-size:13px;line-height:1.6;">
@@ -2262,6 +2278,7 @@ function securityRiskBlock(flags) {
 }
 
 function validateOrder(body) {
+  if(body?.printedReceiptCopy!==undefined && typeof body.printedReceiptCopy!=="boolean") return fail("Neispravan izbor dostave fiskalnog računa.");
   const firstName = clean(body?.customer?.firstName, 60);
   const lastName = clean(body?.customer?.lastName, 80);
   const email = clean(body?.customer?.email, 160).toLowerCase();
@@ -2315,6 +2332,7 @@ function validateOrder(body) {
     ok: true,
     data: {
       submissionId,
+      printedReceiptCopy:body.printedReceiptCopy,
       customer: { firstName, lastName, email, phone },
       delivery: { method, address, postalCode, city, note },
       items
@@ -2352,6 +2370,7 @@ function buildOrder(data, shipping=courierShippingFee(data.items)) {
     id: makeOrderId(data.submissionId),
     submissionId: data.submissionId,
     createdAt: new Date().toISOString(),
+    printedReceiptCopy:data.printedReceiptCopy,
     customer: data.customer,
     delivery: data.delivery,
     items,
@@ -2406,6 +2425,7 @@ function businessEmailHtml(order) {
       ${infoBlock("Način isporuke", order.delivery.method)}
       ${order.delivery.method === 'Dostava na adresu' ? infoBlock("Adresa", order.delivery.address) : ''}
       ${infoBlock("Mesto", `${order.delivery.postalCode} ${order.delivery.city}`)}
+      ${receiptNotice(order)}
       ${infoBlock("Napomena", order.delivery.note || "—")}
       ${infoBlock("Plaćanje", order.payment)}
     </div>
@@ -2438,6 +2458,7 @@ function customerEmailHtml(order) {
     ${summaryTable(rows, order)}
 
     <div style="margin-top:24px;padding:18px 20px;background:#f7f5f0;border-radius:12px;color:#4f5c65;font-size:15px;line-height:1.6;">
+      ${receiptNotice(order)}
       <strong style="color:#10283d;">Isporuka: ${escapeHtml(order.delivery.method)}</strong><br>
       ${order.delivery.method === 'Dostava na adresu'
         ? `${escapeHtml(order.delivery.address)}, ${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}`
