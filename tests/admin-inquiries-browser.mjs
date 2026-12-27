@@ -60,7 +60,17 @@ try{
     await page.locator('[data-admin-login-form] button').click();
     await page.locator('[data-workspace-go="inquiries"]').click();
     await page.locator('[data-inquiry-list] tbody tr').nth(4).waitFor();
-    await page.locator('[data-confirm]').waitFor(); // Existing order details still load.
+    // Orders occupy their own workspace; verify the details are hidden while
+    // monitoring and still accessible after returning to the Orders tab.
+    const checkOrderWorkspace=async()=>{
+      assert.equal(await page.locator('[data-confirm]').isVisible(),false);
+      await page.locator('[data-workspace-go="orders"]').click();
+      await page.locator('[data-confirm]').waitFor();
+      await page.locator('[data-workspace-go="inquiries"]').click();
+      await page.locator('.admin-inquiries').waitFor();
+      assert.equal(await page.locator('[data-confirm]').isVisible(),false);
+    };
+    await checkOrderWorkspace();
     const section=page.locator('.admin-inquiries');
     assert.equal(await section.locator('tbody tr').count(),5);
     assert.match(await section.textContent(),/2 upita zahteva proveru/);
@@ -88,7 +98,7 @@ try{
       assert.equal(await section.locator('tbody tr').count(),0,'Failed refresh must not leave stale results');
       assert.doesNotMatch(await section.textContent(),/PRIVATE_/);
       assert.equal(await page.locator('[data-inquiry-refresh]').isEnabled(),true);
-      await page.locator('[data-confirm]').waitFor();
+      await checkOrderWorkspace();
       responseMode='real';await page.locator('[data-inquiry-refresh]').click();
       await section.locator('tbody tr').nth(4).waitFor();
     }
