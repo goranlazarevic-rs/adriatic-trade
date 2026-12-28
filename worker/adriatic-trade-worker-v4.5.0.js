@@ -71,6 +71,8 @@ function currentProductPrice(sku, date = new Date()) {
 const BUSINESS_EMAIL = "info@adriatictrade.rs";
 const WEBSHOP_EMAIL = "webshop@adriatictrade.rs";
 const FROM_EMAIL = "Adriatic Trade <porudzbine@orders.adriatictrade.rs>";
+const BEX_TRACKING_URL = "https://bexexpress.rs/pracenje-posiljke";
+const isBexCourier = value => ['bex','bexexpress'].includes(String(value??'').trim().toLowerCase().replace(/\s+/g,''));
 const LEGACY_COURIER_SHIPPING_FEE = 420;
 const COURIER_WEIGHT_TIERS = [
   {maxGrams:500,fee:374},
@@ -1039,7 +1041,8 @@ async function handleAdmin(request, env, url, origin, ctx) {
 
     const courier = clean(form.get("courier"), 80);
     const trackingNumber = clean(form.get("trackingNumber"), 100);
-    const trackingUrl = clean(form.get("trackingUrl"), 500);
+    // BEX always uses its public tracking page, never an internal courier-portal URL.
+    const trackingUrl = isBexCourier(courier) ? BEX_TRACKING_URL : clean(form.get("trackingUrl"), 500);
     const receipt = form.get("receipt");
 
     if (!courier) return json({ ok: false, error: "Unesite kurirsku službu." }, 400, origin);
@@ -1648,6 +1651,7 @@ function statusShippedEmailHtml(order, shipment) {
       <strong style="color:#10283d;">Broj pošiljke:</strong> ${escapeHtml(shipment.trackingNumber)}<br>
       <strong style="color:#10283d;">Plaćanje:</strong> ${escapeHtml(order.payment || "Pouzećem")}
       ${tracking}
+      ${isBexCourier(shipment.courier)&&shipment.trackingUrl===BEX_TRACKING_URL?'<p style="margin:8px 0 0;font-size:13px;">Na BEX stranici za praćenje unesite broj pošiljke iznad.</p>':''}
     </div>
 
     <div style="margin:24px 0 8px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8b7650;font-weight:700;">Pregled poslate porudžbine</div>
