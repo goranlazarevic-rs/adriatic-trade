@@ -85,7 +85,21 @@ try{for(const width of [1440,390,320]){
   assert.equal((await h.get(id)).status,'confirmed');assert.equal(h.state.emails.filter(e=>e.subject.startsWith('Fiskalni')).length,2,'One failed attempt and one same-key retry');
   if(process.env.QA_SCREENSHOT_DIR){fs.mkdirSync(process.env.QA_SCREENSHOT_DIR,{recursive:true});await page.locator('[data-admin-detail]').screenshot({path:process.env.QA_SCREENSHOT_DIR+'/first-sale-'+width+'.png'});}
   await nav.locator('[data-workflow-go="4"]').click();
-  await shipping.locator('[name="courier"]').fill('Synthetic courier');await shipping.locator('[name="trackingNumber"]').fill('SYNTHETIC-903');await shipping.locator('button[type="submit"]').click();await page.getByRole('heading',{name:'Pošiljka je poslata'}).waitFor();
+  const courier=shipping.locator('[name="courier"]'),link=shipping.locator('[name="trackingUrl"]'),bexUrl='https://bexexpress.rs/pracenje-posiljke',otherUrl='https://tracking.example.invalid/parcel';
+  const beforeTracking=await h.get(id),beforeTrackingEmails=h.state.emails.length;
+  await courier.fill('bex');assert.equal(await link.inputValue(),bexUrl);assert.equal(await link.isEditable(),false);
+  assert.match(await shipping.locator('[data-tracking-url-hint]').textContent(),/Automatski javni BEX link/);
+  await courier.fill('Synthetic courier');assert.equal(await link.inputValue(),'');assert.equal(await link.isEditable(),true);
+  await link.fill(otherUrl);await courier.fill('Bex Express');assert.equal(await link.inputValue(),bexUrl);assert.equal(await link.isEditable(),false);
+  const useBex=width===1440;
+  if(!useBex){await courier.fill('Synthetic courier');assert.equal(await link.inputValue(),'');if(width===390)await link.fill(otherUrl);}
+  assert.deepEqual(await h.get(id),beforeTracking,'Choosing courier and tracking link must not update the order');
+  assert.equal(h.state.emails.length,beforeTrackingEmails,'No email before actual handover');
+  await shipping.locator('[name="trackingNumber"]').fill('SYNTHETIC-903');await shipping.locator('button[type="submit"]').click();await page.getByRole('heading',{name:'Pošiljka je poslata'}).waitFor();
+  assert.equal((await h.get(id)).trackingUrl,useBex?bexUrl:width===390?otherUrl:'');
+  const shipmentEmail=h.state.emails.at(-1).html;assert.ok(shipmentEmail.includes('SYNTHETIC-903'));
+  if(useBex){assert.ok(shipmentEmail.includes('href="'+bexUrl+'"'));assert.ok(shipmentEmail.includes('unesite broj pošiljke iznad'));}
+  else {assert.ok(!shipmentEmail.includes(bexUrl));assert.equal(shipmentEmail.includes('href="'+otherUrl+'"'),width===390);}
   assert.equal((await h.get(id)).status,'shipped');
   assert.equal(await nav.locator('[aria-current=step]').getAttribute('data-workflow-go'),'5');
   assert.equal(await page.locator('[data-workflow-step="3"] [data-receipt]').count(),1);
