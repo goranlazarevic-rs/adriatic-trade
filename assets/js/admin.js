@@ -6,6 +6,8 @@
   const LOCAL_IPS_PAYMENTS=['Lična dostava — IPS na račun','Lična dostava — uplata na račun (NBS IPS QR)',LOCAL_IPS_AT_HANDOVER];
   const LOCAL_BANK_PAYMENT='Lična dostava — uplata na račun';
   const LOCAL_BANK_PAYMENTS=[...LOCAL_IPS_PAYMENTS,LOCAL_BANK_PAYMENT];
+  const BEX_TRACKING_URL='https://bexexpress.rs/pracenje-posiljke';
+  const isBexCourier=value=>['bex','bexexpress'].includes(String(value??'').trim().toLowerCase().replace(/\s+/g,''));
   const DISPATCH_ORIGIN='Bulevar oslobođenja 30A, kancelarija 15, Novi Sad';
   const login=document.querySelector('[data-admin-login]');
   const app=document.querySelector('[data-admin-app]');
@@ -355,7 +357,7 @@
     if(o.status==='confirmed'&&!localApproved)actions=`<div class="admin-actions"><h3>Predaja kuriru</h3><p>${o.fiscalControl?.required?'Fiskalni račun povežite u koraku 3. Ovde evidentirate kurira i predaju; fiskalni PDF se ne šalje ponovo.':'Unesite podatke pošiljke. Fiskalni račun može biti dodat kao PDF i biće poslat kupcu u prilogu.'}</p><form class="admin-ship-form" data-ship-form>${receiptCopyCheck(o)}
       <div class="field"><label>Kurirska služba *</label><input name="courier" list="courier-options" placeholder="Izaberite ili upišite kurira" required><datalist id="courier-options"><option value="BEX"><option value="D Express"><option value="X Express"><option value="Post Express"></datalist></div>
       <div class="field"><label>Broj pošiljke / adresnice *</label><input name="trackingNumber" maxlength="100" required placeholder="Upišite broj sa adresnice"><small>Broj kurirske pošiljke, ne bankarska referenca ili broj porudžbine.</small></div>
-      <div class="field wide"><label>Link za praćenje</label><input name="trackingUrl" type="url" placeholder="https://..."></div>
+      <div class="field wide"><label>Link za praćenje (opciono)</label><input name="trackingUrl" type="url" placeholder="https://..." aria-describedby="tracking-url-hint"><small id="tracking-url-hint" data-tracking-url-hint>Za BEX se javni link dodaje automatski. Za ostale kurire unesite javni link ako ga imate.</small></div>
       <div class="field wide"><label>Fiskalni račun (PDF)</label><input name="receipt" type="file" accept="application/pdf,.pdf"><div class="admin-file-note">PDF do 5 MB. Panel ne generiše fiskalni račun; šalje dokument iz vašeg fiskalnog sistema.</div></div>
       <div class="wide"><button class="btn btn-primary" type="submit">Potvrdi predaju kuriru i obavesti kupca</button></div>
     </form></div>`;
@@ -440,7 +442,11 @@
     detail.querySelector('[data-resend-ips]')?.addEventListener('click',()=>resendIpsQr(o));
     detail.querySelector('[data-reject]')?.addEventListener('click',()=>openDecisionDialog('reject',o.id));
     detail.querySelector('[data-cancel]')?.addEventListener('click',()=>openDecisionDialog('cancel',o.id));
-    detail.querySelector('[data-ship-form]')?.addEventListener('submit',e=>shipOrder(e,o.id));
+    const shipForm=detail.querySelector('[data-ship-form]');
+    if(shipForm){
+      bindCourierTracking(shipForm);
+      shipForm.addEventListener('submit',e=>shipOrder(e,o.id));
+    }
     detail.querySelector('[data-local-schedule-form]')?.addEventListener('submit',e=>saveLocalSchedule(e,o.id));
     detail.querySelector('[data-local-delivered-form]')?.addEventListener('submit',e=>finishLocalDelivery(e,o.id));
     detail.querySelectorAll('[data-receipt]').forEach(btn=>btn.addEventListener('click',()=>downloadReceipt(o.id,o.receiptFilename)));
@@ -716,6 +722,22 @@
       const skipped=data.order.events?.at(-1)?.event_type==='ips_qr_resend_skipped';
       notify(skipped?'IPS QR nije poslat jer je porudžbina promenjena.':data.emailPending?'IPS QR je sačuvan za slanje; proverite obaveštenja.':'IPS QR email prihvaćen je za slanje.',!skipped&&!data.emailPending?'success':'');
     }catch(err){notify(err.message)}finally{setBusy(detail,false)}
+  }
+
+  function bindCourierTracking(form){
+    const courier=form.elements.courier,link=form.elements.trackingUrl,hint=form.querySelector('[data-tracking-url-hint]');
+    const update=()=>{
+      const bex=isBexCourier(courier.value);
+      if(bex)link.value=BEX_TRACKING_URL;
+      else if(link.readOnly&&link.value===BEX_TRACKING_URL)link.value='';
+      link.readOnly=bex;
+      hint.textContent=bex
+        ?'Automatski javni BEX link. Kupac dobija broj pošiljke i link na kojem ga unosi.'
+        :'Za BEX se javni link dodaje automatski. Za ostale kurire unesite javni link ako ga imate.';
+    };
+    courier.addEventListener('input',update);
+    courier.addEventListener('change',update);
+    update();
   }
 
   async function shipOrder(e,id){
