@@ -17,7 +17,8 @@ const call=async(id,action='',body)=>{
 };
 const get=async id=>(await(await call(id)).json()).order;
 const form=async(id,number)=>{const o=await get(id),f=new FormData();for(const[k,v]of Object.entries({operationId:crypto.randomUUID(),revision:String(o.operationsRevision),kind:'sale',pfrNumber:number,issuedAt:new Date(Date.now()-60000).toISOString(),amount:'1018',deliveryMode:'panel',recipient:o.customer.email,reason:'Synthetic original PDF check',confirmed:'yes',...reviewFields()}))f.set(k,v);f.set('receipt',new Blob(['%PDF-1.4\nSYNTHETIC '+number],{type:'application/pdf'}),'synthetic.pdf');return f;};
-const ship=id=>{const f=new FormData();f.set('courier','Synthetic courier');f.set('trackingNumber','TEST-1');return call(id,'ship',f);};
+const bexUrl='https://bexexpress.rs/pracenje-posiljke';
+const ship=(id,courier='BEX',trackingUrl)=>{const f=new FormData();f.set('courier',courier);f.set('trackingNumber','TEST-1');if(trackingUrl!==undefined)f.set('trackingUrl',trackingUrl);return call(id,'ship',f);};
 try{
   const db=await mf.getD1Database('DB');for(const statement of fs.readFileSync('cloudflare-d1-schema-v1.sql','utf8').split(';').filter(s=>s.trim()))await db.prepare(statement).run();
   const seed=async id=>db.prepare(`INSERT INTO orders(id,submission_id,created_at,updated_at,customer_first_name,customer_last_name,customer_email,customer_phone,delivery_method,address,postal_code,city,payment,items_json,goods_total,shipping,total)
@@ -27,7 +28,12 @@ try{
   assert.equal((await get(id)).status,'confirmed');assert.equal((await get(id)).fiscalControl.sale.portalReview,null);assert.equal((await db.prepare('SELECT count(*) n FROM fiscal_reviews').first()).n,0);const key=keys.at(-1),pdfKey=(await get(id)).receiptKey;
   failEmail=false;await call(id,'email-retry',{});assert.equal(keys.at(-1),key);assert.equal((await get(id)).fiscalControl.ready,true);
   await call(id,'fiscal',f);assert.equal((await db.prepare('SELECT count(*) n FROM fiscal_documents').first()).n,1);assert.equal((await get(id)).receiptKey,pdfKey);
-  assert.equal((await ship(id)).status,200);assert.equal((await get(id)).status,'shipped');assert.equal(emails.at(-1).attachments,undefined);assert.equal((await call(id,'receipt')).status,200);
+  assert.equal((await ship(id)).status,200);const shipped=await get(id);assert.equal(shipped.status,'shipped');assert.equal(shipped.trackingNumber,'TEST-1');assert.equal(shipped.trackingUrl,bexUrl);
+  assert.ok(emails.at(-1).html.includes('href="'+bexUrl+'"'));assert.ok(emails.at(-1).html.includes('TEST-1'));assert.ok(emails.at(-1).html.includes('unesite broj pošiljke iznad'));assert.equal(emails.at(-1).attachments,undefined);assert.equal((await call(id,'receipt')).status,200);
+  const emailCount=emails.length;assert.equal((await ship(id,'BEX','https://private.example.invalid/portal')).status,200);assert.equal(emails.length,emailCount);assert.deepEqual(await get(id),shipped);
+  // A legacy client that sends a private or manual BEX link still gets the safe public URL.
+  const alias='AT-20261103-BEX-ALIAS';await seed(alias);assert.equal((await call(alias,'confirm',{})).status,200);assert.equal((await call(alias,'fiscal',await form(alias,'7AF4D923-E3B30A31-904'))).status,200);
+  assert.equal((await ship(alias,'Bex Express','https://private.example.invalid/portal')).status,200);assert.equal((await get(alias)).trackingUrl,bexUrl);assert.ok(emails.at(-1).html.includes('href="'+bexUrl+'"'));assert.ok(!emails.at(-1).html.includes('private.example.invalid'));
   const second='AT-20261103-ROLLBACK';await seed(second);await call(second,'confirm',{});const failed=await form(second,'7AF4D923-E3B30A31-902');
   await db.prepare("CREATE TRIGGER fail_fiscal_mail BEFORE INSERT ON notification_outbox WHEN NEW.operation_key LIKE 'fiscal-mail/%' BEGIN SELECT RAISE(ABORT,'synthetic');END").run();
   assert.equal((await call(second,'fiscal',failed)).status,409);assert.equal((await db.prepare('SELECT count(*) n FROM fiscal_documents WHERE order_id=?').bind(second).first()).n,0);assert.equal((await get(second)).receiptKey,'');
