@@ -20,7 +20,8 @@ test('concurrent submissions cannot exceed five per IP per hour, duplicate is al
  const h=harness();h.ctx.env.SECURITY_PEPPER='synthetic';
  const result=await Promise.all(Array.from({length:12},(_,i)=>h.ctx.enforceOrderRateLimit(req(),h.ctx.env,'submission-'+i)));
  assert.equal(result.filter(r=>r.ok).length,5);assert.equal(h.sql.prepare('SELECT COUNT(*) n FROM security_order_attempts').get().n,5);
- assert.equal((await h.ctx.enforceOrderRateLimit(req(),h.ctx.env,'submission-0')).duplicateAttempt,true);
+ const acceptedIndex=result.findIndex(r=>r.ok);assert.ok(acceptedIndex>=0);
+ assert.equal((await h.ctx.enforceOrderRateLimit(req(),h.ctx.env,'submission-'+acceptedIndex)).duplicateAttempt,true);
  // Freeze the clock and place all five reservations exactly on the inclusive boundary.
  const now=Date.now();vm.runInContext('globalThis.Date=class extends Date {static now(){return '+now+'}}',h.ctx);
  h.sql.prepare('UPDATE security_order_attempts SET created_at=?').run(now-3600000);

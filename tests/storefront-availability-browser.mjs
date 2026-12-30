@@ -29,10 +29,25 @@ try{
   for(const sku of ['10086','10012','10306','10307','10240'])h.sql.prepare("INSERT INTO checkout_stock VALUES (?,'available',1,'2099-01-01','SYNTHETIC')").run(sku);
 
   const page=await browser.newPage({viewport:{width,height:900}});
+  // No traffic or personal data leaves this synthetic browser.
+  await page.addInitScript(()=>{
+   const dl=[];const push=dl.push.bind(dl);
+   dl.push=(args)=>{
+    if(args[0]==='event'){
+     const events=JSON.parse(sessionStorage.getItem('test_ga_events')||'[]');
+     const [,,params]=args;
+     events.push({name:args[1],params});sessionStorage.setItem('test_ga_events',JSON.stringify(events));
+     if(typeof params?.event_callback==='function')setTimeout(params.event_callback,0);
+    }
+    return push(args);
+   };window.dataLayer=dl;
+  });
+  const gaEvents=()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('test_ga_events')||'[]'));
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('https://**/*',async route=>{
    const request=route.request(),url=new URL(request.url());
+   if(url.hostname==='www.googletagmanager.com')return route.fulfill({contentType:'application/javascript',body:'/* synthetic GA tag */'});
    if(url.hostname==='challenges.cloudflare.com')return route.fulfill({contentType:'application/javascript',body:"window.turnstile={render(el, options){options.callback('synthetic'); return 'widget';}};"});
    if(url.hostname!=='adriatic-trade-orders.lakifinance.workers.dev')return route.abort();
    const headers={Origin:'https://adriatictrade.rs','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'};
@@ -46,6 +61,9 @@ try{
   assert.equal(await page.locator('[data-add-cart]:enabled').count(),3);
   assert.equal(await page.locator('.bundles-section').count(),0);
   assert.doesNotMatch(await page.locator('.topbar').textContent(),/\d+ RSD/);
+  assert.equal(await page.locator('script[src*="googletagmanager"]').count(),0);
+  await page.locator('[data-analytics-only]').click();
+  assert.equal(await page.evaluate(()=>localStorage.getItem('at_analytics_consent')),'granted');
   await page.goto(local+'/proizvodi.html');
   await page.locator('[data-add-cart="10306"]:enabled').waitFor();
   assert.equal(await page.locator('[data-add-cart]:enabled').count(),3);
@@ -113,6 +131,17 @@ try{
   await form.getByRole('checkbox',{name:/Pročitao/}).check();
   await form.locator('[data-order-submit]').click();
   await page.waitForURL('**/hvala.html?order=*');
+  const events=await gaEvents();
+  for(const name of ['view_item_list','view_item','add_to_cart','view_cart','begin_checkout','view_shipping_cost','add_shipping_info','checkout_submit','purchase'])assert.ok(events.some(e=>e.name===name),'missing '+name);
+  const purchases=events.filter(e=>e.name==='purchase');
+  assert.equal(purchases.length,1);
+  assert.equal(purchases[0].params.currency,'RSD');
+  assert.equal(purchases[0].params.value,1699);
+  assert.equal(purchases[0].params.shipping,438);
+  assert.equal(purchases[0].params.order_total,2137);
+  assert.doesNotMatch(JSON.stringify(events),/test@example\.com|060000000|Test 1/);
+  await page.reload();
+  assert.equal((await gaEvents()).filter(e=>e.name==='purchase').length,1);
   const orders=h.sql.prepare('SELECT shipping,total FROM orders').all();
   assert.equal(orders.length,1);
   assert.equal(orders[0].shipping,438);
