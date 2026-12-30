@@ -30,3 +30,15 @@ Pixel se deaktivira postavkom `metaEnabled: false` i objavom nove verzije config
 ## Testovi
 
 `node --test tests/marketing-attribution.mjs` (sintetički Pixel bez mreže; SQLite izolacija, validacija, duplikati, otpornost na grešku zapisivanja, saglasnost i povlačenje, TTL, UTM i neoznačen izvor). Glavni release gate izvršava i postojeće testove kompletnog checkout i admin toka. Prijem stvarnih Meta događaja nije potvrđen dok nije kreiran i konfigurisan Pixel ID.
+
+## GA4 — kontrola toka kupovine
+
+Novi ekran nudi ravnopravne izbore „Samo neophodni“, „Prihvati samo analitiku“ i opciono pojedinačna podešavanja. Nema unapred označenih saglasnosti, slanja prethodnih poseta niti automatskog marketing pristanka. Analitika i atribucija marketinga ostaju nezavisne.
+
+U GA4 napraviti otvoreni funnel (ili prvi korak sa uslovom view_item_list OR view_item): view_item_list / view_item → add_to_cart → view_cart → begin_checkout → add_shipping_info → checkout_submit → purchase. Katalog omogućava direktno dodavanje bez stranice proizvoda. view_shipping_cost ima stage (cart/checkout), shipping i order_total. checkout_error sadrži samo dozvoljenu kategoriju razloga i stage; nema teksta greške ili podataka kupca. Prikaz/dostava mogu se ponoviti u novoj stranici; begin_checkout se deduplikuje za isti sadržaj korpe u sesiji tek nakon pristanka.
+
+purchase znači uspešno primljenu porudžbinu, ne naplaćenu. Transakcijski ID je serverski ID; value je roba, shipping je dostava, order_total je ukupno. Događaj se šalje posle prihvatanja servera sa rezervnim pokušajem na odgovarajućoj stranici zahvalnosti (isti ID, najviše 15 min, samo uz postojeću saglasnost). Callback označava obradu taga, ne garantuje prijem u GA4; GA4 koristi isti transaction_id za deduplikaciju. Blokatori/mreža i odbijanje saglasnosti mogu smanjiti broj.
+
+Panel: „Analiza kampanje“ zahteva potpun rezultat lista (bez drugih filtera, datumi u UTC), tačan plaćeni izvor i UTM kampanju. Trošak kampanje i broj poseta unose se ručno. Odvojeni prijem, potvrda, isporuka i naplata; ROAS je naplaćena roba bez dostave / trošak u istoj valuti, nije profit. Neoznačene istorijske kampanje i odbijena saglasnost ne mogu se pripisati retroaktivno.
+
+Regresija: postojeći marketing-attribution test uključuje analytics-funnel; storefront-availability-browser proverava sintetički GA tag bez spoljne mreže na desktopu/mobilnom, iznose, ID/deduplikaciju i odsustvo ličnih podataka. Produkcijski DebugView proveriti nakon objave, bez stvaranja stvarne porudžbine.

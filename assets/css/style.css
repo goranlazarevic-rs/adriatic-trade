@@ -631,3 +631,11 @@ body.solana-video-modal-open{overflow:hidden}
 
 /* Optional analytics and marketing consents */
 .analytics-consent-copy label{display:inline-flex;align-items:center;gap:.45rem;padding:3px 0;line-height:1.35;font-size:.9rem}.analytics-consent-copy input[type=checkbox]{accent-color:#0e3f67;width:16px;height:16px;flex-shrink:0}.analytics-consent-actions{flex-wrap:wrap}
+
+/* Consent choices remain explicit and equally available; custom controls never display while hidden. */
+.analytics-consent [hidden]{display:none!important}
+.analytics-consent-actions{max-width:360px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.analytics-consent-actions .btn{white-space:normal;min-height:42px;text-align:center}
+.analytics-consent-actions .consent-custom{grid-column:1/-1}
+[data-consent-details]{margin-top:8px}
+@media(max-width:720px){.analytics-consent{max-height:calc(100dvh - 120px);overflow:auto}.analytics-consent-actions{max-width:none;width:100%;grid-template-columns:repeat(2,minmax(0,1fr))}}

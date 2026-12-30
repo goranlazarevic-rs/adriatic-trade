@@ -38,7 +38,23 @@ function loadGoogleAnalytics(){
  gaLoaded=true;
 }
 function disableGoogleAnalytics(){if(!GA_ENABLED)return;window[`ga-disable-${GA_MEASUREMENT_ID}`]=true;deleteAnalyticsCookies()}
-function gaEvent(name,params={}){if(!GA_ENABLED||getAnalyticsConsent()!=='granted')return;loadGoogleAnalytics();if(typeof window.gtag==='function')window.gtag('event',name,params)}
+function gaAllowed(){return GA_ENABLED&&getAnalyticsConsent()==='granted'}
+function gaEvent(name,params={}){
+ if(!gaAllowed())return false;
+ try{loadGoogleAnalytics();if(typeof window.gtag!=='function')return false;window.gtag('event',name,params);return true}catch{return false}
+}
+function gaOnce(key,name,params={}){
+ if(!gaAllowed())return false;
+ try{if(sessionStorage.getItem(key)==='1')return false}catch{}
+ if(!gaEvent(name,params))return false;
+ try{sessionStorage.setItem(key,'1')}catch{}
+ return true;
+}
+const gaPageKeys=new Set();
+function gaPageOnce(key,name,params={}){
+ if(gaPageKeys.has(key)||!gaEvent(name,params))return false;
+ gaPageKeys.add(key);return true;
+}
 function gaItem(sku,qty=1){const p=PRODUCTS[sku];if(!p)return null;return {item_id:sku,item_name:p.name,item_category:sku.startsWith('PKT-')?'Paket':'Solana Nin',price:p.price,quantity:qty}}
 function gaItemsFromCart(c){return Object.entries(c).map(([sku,qty])=>gaItem(sku,qty)).filter(Boolean)}
 function gaCartValue(c){return cartTotal(c)}
@@ -168,51 +184,108 @@ function trackMetaPurchase(){
  }catch{}
 }
 
-function analyticsConsentHtml(){return `<div class="analytics-consent" role="dialog" aria-label="Podešavanje kolačića"><div class="analytics-consent-copy"><b>Vaš izbor privatnosti</b><p>Neophodne funkcije korpe i poručivanja rade bez dodatnih kolačića. Opcioni izbori:</p>${GA_ENABLED?'<label><input type="checkbox" data-consent-analytics> Analitika sajta (Google Analytics)</label><br>':''}<label><input type="checkbox" data-consent-marketing> Marketing i merenje izvora porudžbina${META_ENABLED?' (uključuje Meta Pixel)':''}</label><p><a href="/politika-privatnosti.html">Politika privatnosti</a> · Izbor možete promeniti u svakom trenutku.</p></div><div class="analytics-consent-actions"><button type="button" class="btn btn-secondary btn-small" data-analytics-decline>Samo neophodni</button><button type="button" class="btn btn-primary btn-small" data-analytics-accept>Sačuvaj izbor</button></div></div>`}
-function showAnalyticsConsent(){
+function analyticsConsentHtml(){return `<div class="analytics-consent" role="dialog" aria-label="Podešavanje kolačića"><div class="analytics-consent-copy"><b>Vaš izbor privatnosti</b><p>Neophodne funkcije korpe i poručivanja rade bez dodatnih kolačića. Analitika nam pomaže da unapredimo iskustvo kupovine.</p><div data-consent-details hidden>${GA_ENABLED?'<label><input type="checkbox" data-consent-analytics> Analitika sajta (Google Analytics)</label><br>':''}<label><input type="checkbox" data-consent-marketing> Marketing i merenje izvora porudžbina${META_ENABLED?' (uključuje Meta Pixel)':''}</label></div><p><a href="/politika-privatnosti.html">Politika privatnosti</a> · Izbor možete promeniti u svakom trenutku.</p></div><div class="analytics-consent-actions"><button type="button" class="btn btn-secondary btn-small" data-analytics-decline>Samo neophodni</button>${GA_ENABLED?'<button type="button" class="btn btn-secondary btn-small" data-analytics-only>Prihvati samo analitiku</button>':''}<button type="button" class="btn btn-secondary btn-small consent-custom" data-analytics-custom aria-expanded="false">Podesi pojedinačno</button><button type="button" class="btn btn-primary btn-small consent-custom" data-analytics-accept hidden>Sačuvaj izbor</button></div></div>`}
+function showAnalyticsConsent(custom=false){
  let box=document.querySelector('.analytics-consent');if(!box){document.body.insertAdjacentHTML('beforeend',analyticsConsentHtml());box=document.querySelector('.analytics-consent')}
  const ga=box.querySelector('[data-consent-analytics]'),marketing=box.querySelector('[data-consent-marketing]');
  if(ga)ga.checked=getAnalyticsConsent()==='granted';
  marketing.checked=getMarketingConsent()==='granted';
+ const details=box.querySelector('[data-consent-details]'),customButton=box.querySelector('[data-analytics-custom]'),save=box.querySelector('[data-analytics-accept]');
+ const expand=()=>{details.hidden=false;save.hidden=false;customButton.hidden=true;customButton.setAttribute('aria-expanded','true')};
+ details.hidden=true;save.hidden=true;customButton.hidden=false;customButton.setAttribute('aria-expanded','false');
+ if(custom)expand();
  box.classList.add('is-visible');
  const apply=(analytics,ads)=>{
-  setAnalyticsConsent(analytics?'granted':'denied');setMarketingConsent(ads?'granted':'denied');box.classList.remove('is-visible');
-  if(!ads){revokeMarketing();marketingCaptured=false;}
-  if(analytics){loadGoogleAnalytics();trackPageCommerce();trackPendingPurchase()}else disableGoogleAnalytics();
-  if(ads)trackMarketingPage();
+   setAnalyticsConsent(analytics?'granted':'denied');setMarketingConsent(ads?'granted':'denied');box.classList.remove('is-visible');
+   if(!ads){revokeMarketing();marketingCaptured=false;}
+   if(analytics){loadGoogleAnalytics();trackPageCommerce();trackCurrentCommerce();trackPendingPurchase()}else{disableGoogleAnalytics();clearPendingPurchase()}
+   if(ads)trackMarketingPage();
  };
- box.querySelector('[data-analytics-accept]').onclick=()=>apply(Boolean(ga?.checked),marketing.checked);
+ customButton.onclick=expand;
+ save.onclick=()=>apply(Boolean(ga?.checked),marketing.checked);
+ const analyticsOnly=box.querySelector('[data-analytics-only]');
+ if(analyticsOnly)analyticsOnly.onclick=()=>apply(true,false);
  box.querySelector('[data-analytics-decline]').onclick=()=>apply(false,false);
 }
 function setupAnalyticsConsent(){
  const choice=getAnalyticsConsent(),marketing=getMarketingConsent();
- if(choice==='granted')loadGoogleAnalytics();else if(choice==='denied')disableGoogleAnalytics();
+ if(choice==='granted')loadGoogleAnalytics();else{clearPendingPurchase();if(choice==='denied')disableGoogleAnalytics()}
  if(marketing!=='granted')clearMarketingStorage();else trackMarketingPage();
  if((GA_ENABLED&&!choice)||!marketing)showAnalyticsConsent();
- document.querySelectorAll('[data-cookie-settings]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();showAnalyticsConsent()}));
+ document.querySelectorAll('[data-cookie-settings]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();showAnalyticsConsent(true)}));
 }
 function trackPageCommerce(){
  if(!GA_ENABLED||getAnalyticsConsent()!=='granted')return;
  const path=location.pathname||'/';
  const sku=document.body.dataset.productSku;
- if(sku&&PRODUCTS[sku]&&sessionOnce(`ga_view_item:${path}`)){const item=gaItem(sku,1);gaEvent('view_item',{currency:GA_CURRENCY,value:item.price,items:[item]})}
- if(path==='/proizvodi.html'&&sessionOnce(`ga_view_item_list:${path}`)){const items=Object.keys(PRODUCTS).map(s=>gaItem(s,1)).filter(Boolean);gaEvent('view_item_list',{item_list_id:'catalog',item_list_name:'Proizvodi',items})}
- if(path==='/korpa.html'){const c=getCart();if(Object.keys(c).length&&sessionOnce(`ga_view_cart:${Date.now()}:${Math.random()}`))gaEvent('view_cart',{currency:GA_CURRENCY,value:gaCartValue(c),items:gaItemsFromCart(c)})}
+ if(sku&&PRODUCTS[sku]){const item=gaItem(sku,1);gaPageOnce('view_item','view_item',{currency:GA_CURRENCY,value:item.price,items:[item]})}
+ if(path==='/proizvodi.html'){const skus=[...new Set([...document.querySelectorAll('[data-add-cart]')].map(el=>el.dataset.addCart))];const items=skus.map(s=>gaItem(s,1)).filter(Boolean);if(items.length)gaPageOnce('view_item_list','view_item_list',{item_list_id:'catalog',item_list_name:'Proizvodi',items})}
+ if(path==='/korpa.html'){const c=getCart();if(Object.keys(c).length)gaPageOnce('view_cart','view_cart',{currency:GA_CURRENCY,value:gaCartValue(c),items:gaItemsFromCart(c)})}
 }
 function trackAddToCart(sku,qty=1,source='product'){const item=gaItem(sku,qty);if(!item)return;gaEvent('add_to_cart',{currency:GA_CURRENCY,value:item.price*qty,items:[item],at_source:source});metaEvent('AddToCart',metaCommerceParams([[sku,qty]],item.price*qty))}
 function trackRemoveFromCart(sku,qty=1,source='product'){const item=gaItem(sku,qty);if(!item)return;gaEvent('remove_from_cart',{currency:GA_CURRENCY,value:item.price*qty,items:[item],at_source:source})}
 function smartCartUsed(){try{return sessionStorage.getItem('at_smart_cart_used')==='1'}catch(e){return false}}
 function clearSmartCartUsed(){try{sessionStorage.removeItem('at_smart_cart_used')}catch(e){}}
-function storePendingPurchase(data,entries){try{sessionStorage.setItem('at_pending_purchase_event',JSON.stringify({transactionId:data.orderId,value:Number(data.goodsTotal)||0,orderTotal:Number(data.total)||0,shipping:Number(data.shipping)||0,items:entries.map(([sku,qty])=>({sku,qty})),smartCartUsed:smartCartUsed()}))}catch(e){}}
-function trackPendingPurchase(){
- if(!GA_ENABLED||getAnalyticsConsent()!=='granted')return;
- let p=null;try{p=JSON.parse(sessionStorage.getItem('at_pending_purchase_event')||'null')}catch(e){}if(!p?.transactionId)return;
- const sentKey=`at_purchase_sent:${p.transactionId}`;try{if(sessionStorage.getItem(sentKey)==='1')return}catch(e){}
- const items=(p.items||[]).map(x=>gaItem(x.sku,x.qty)).filter(Boolean);
- gaEvent('purchase',{transaction_id:p.transactionId,currency:GA_CURRENCY,value:p.value,shipping:p.shipping,items,order_total:p.orderTotal,free_shipping:p.shipping===0?'yes':'no',smart_cart_used:p.smartCartUsed?'yes':'no'});
- if(p.shipping===0)gaEvent('free_shipping_purchase',{transaction_id:p.transactionId,value:p.value,currency:GA_CURRENCY});
- if(p.smartCartUsed)gaEvent('smart_cart_purchase',{transaction_id:p.transactionId,value:p.value,currency:GA_CURRENCY});
- try{sessionStorage.setItem(sentKey,'1');sessionStorage.removeItem('at_pending_purchase_event')}catch(e){}clearSmartCartUsed();
+const GA_PENDING='at_pending_purchase_event';
+const GA_PURCHASE_TTL=15*60*1000;
+const gaPurchaseInFlight=new Map();
+function clearPendingPurchase(){try{sessionStorage.removeItem(GA_PENDING)}catch{}}
+function storePendingPurchase(data,entries){
+ if(!gaAllowed()||typeof data.orderId!=='string'||!data.orderId||![data.goodsTotal,data.total,data.shipping].every(v=>Number.isFinite(Number(v))&&Number(v)>=0))return false;
+ const items=entries.map(([sku,qty])=>gaItem(sku,qty)).filter(Boolean);
+ if(!items.length)return false;
+ try{sessionStorage.setItem(GA_PENDING,JSON.stringify({transactionId:data.orderId,value:Number(data.goodsTotal),orderTotal:Number(data.total),shipping:Number(data.shipping),items,smartCartUsed:smartCartUsed(),at:Date.now()}));return true}catch{return false}
+}
+function trackPendingPurchase(acceptedId){
+ if(!gaAllowed()){clearPendingPurchase();return Promise.resolve(false)}
+ let p=null;try{p=JSON.parse(sessionStorage.getItem(GA_PENDING)||'null')}catch{}
+ if(!p)return Promise.resolve(false);
+ if(!p.transactionId||!Array.isArray(p.items)||!Number.isFinite(p.at)||p.at>Date.now()||Date.now()-p.at>GA_PURCHASE_TTL){clearPendingPurchase();return Promise.resolve(false)}
+ const id=acceptedId||(location.pathname==='/hvala.html'?new URLSearchParams(location.search).get('order'):null);
+ if(id!==p.transactionId)return Promise.resolve(false);
+ const sentKey=`at_purchase_sent:${p.transactionId}`;
+ try{if(sessionStorage.getItem(sentKey)==='1'){clearPendingPurchase();return Promise.resolve(true)}}catch{}
+ if(gaPurchaseInFlight.has(id))return gaPurchaseInFlight.get(id);
+ let finish,finished=false;
+ const completion=new Promise(resolve=>{finish=resolve});
+ gaPurchaseInFlight.set(id,completion);
+ const callback=()=>{
+   if(finished)return;finished=true;
+   if(!gaAllowed()){gaPurchaseInFlight.delete(id);finish(false);return}
+   try{sessionStorage.setItem(sentKey,'1');const pending=JSON.parse(sessionStorage.getItem(GA_PENDING)||'null');if(pending?.transactionId===id)clearPendingPurchase()}catch{}
+   if(p.shipping===0)gaEvent('free_shipping_purchase',{transaction_id:id,value:p.value,currency:GA_CURRENCY});
+   if(p.smartCartUsed)gaEvent('smart_cart_purchase',{transaction_id:id,value:p.value,currency:GA_CURRENCY});
+   gaPurchaseInFlight.delete(id);finish(true);
+ };
+ if(!gaEvent('purchase',{transaction_id:id,currency:GA_CURRENCY,value:p.value,shipping:p.shipping,items:p.items,order_total:p.orderTotal,free_shipping:p.shipping===0?'yes':'no',smart_cart_used:p.smartCartUsed?'yes':'no',transport_type:'beacon',event_callback:callback})){gaPurchaseInFlight.delete(id);finish(false)}
+ return completion;
+}
+function checkoutEventParams(c,shipping){return {currency:GA_CURRENCY,value:cartTotal(c),shipping,order_total:cartTotal(c)+shipping,items:gaItemsFromCart(c)}}
+function trackShippingQuote(c,shipping,stage){
+ if(!Number.isFinite(shipping)||!Object.keys(c).length)return false;
+ return gaPageOnce(`shipping:${stage}:${cartFingerprint(Object.entries(c))}:${shipping}`,'view_shipping_cost',{...checkoutEventParams(c,shipping),stage});
+}
+function trackCheckoutCommerce(c,shipping){
+ if(!Number.isFinite(shipping)||!Object.keys(c).length)return;
+ gaOnce(`ga_begin_checkout:${cartFingerprint(Object.entries(c))}`,'begin_checkout',checkoutEventParams(c,shipping));
+ trackShippingQuote(c,shipping,'checkout');
+}
+function trackCurrentCommerce(){
+ if(!gaAllowed()||!shippingPolicy)return;
+ const c=getCart(),entries=Object.entries(c);
+ if(!entries.length||checkoutNotice(entries))return;
+ const shipping=cartShippingFee(entries);
+ if(location.pathname==='/korpa.html')trackShippingQuote(c,shipping,'cart');
+ if(location.pathname==='/checkout.html'&&!document.querySelector('[data-order-form]')?.classList.contains('hidden'))trackCheckoutCommerce(c,shipping);
+}
+const GA_ORDER_ERRORS=new Set(['PRODUCT_UNAVAILABLE','SALES_PAUSED','STOCK_UNKNOWN','SHIPPING_QUOTE_CHANGED','SUBMISSION_CONFLICT','INTAKE_UNAVAILABLE']);
+function checkoutFailureReason(code,status){
+ if(GA_ORDER_ERRORS.has(code))return code.toLowerCase();
+ if(status===429)return 'rate_limit';
+ if(status===403)return 'security_rejected';
+ if(status>=500)return 'server_error';
+ if(status>=400)return 'request_rejected';
+ return 'network_or_security';
 }
 const PROMOTIONS={
  '10240':{regularPrice:550,promoPrice:499,start:'2026-09-27',end:'2026-10-27',label:'WEB AKCIJA',validUntil:'26.10.2026.'}
@@ -330,6 +403,7 @@ function renderSummary(){
  const cart=getCart(),notice=checkoutNotice(Object.entries(cart));
  if(notice){box.innerHTML=`<div class="notice">${notice}</div>`;return;}
  const goods=cartTotal(cart),shipping=cartShippingFee(Object.entries(cart));
+ trackShippingQuote(cart,shipping,'cart');
  box.innerHTML=`<div class="order-box"><h2 class="h3">Pregled porudžbine</h2><div class="order-line"><span>Vrednost robe</span><b>${fmt(goods)}</b></div>
  <div class="order-line"><span>Dostava</span><b>${fmt(shipping)}</b></div><div class="order-total"><span>Ukupno za plaćanje</span><span>${fmt(goods+shipping)}</span></div>
  <a class="btn btn-primary" style="width:100%;margin-top:18px" href="/checkout.html">Nastavi na poručivanje</a><p class="muted" style="font-size:.78rem;margin-bottom:0">Plaćanje pouzećem.</p></div>`;
@@ -360,12 +434,15 @@ function renderCheckout(){
  }
  form.classList.remove('hidden');
  const t=cartTotal(c),total=t+shipping;
- if(sessionOnce(`ga_begin_checkout:${cartFingerprint(entries)}`))gaEvent('begin_checkout',{currency:GA_CURRENCY,value:t,shipping,order_total:total,items:gaItemsFromCart(c)});
+ trackCheckoutCommerce(c,shipping);
  if(META_ENABLED&&getMarketingConsent()==='granted'&&sessionOnce(`meta_checkout:${cartFingerprint(entries)}`))metaEvent('InitiateCheckout',metaCommerceParams(entries,t));
  root.innerHTML=`<div class="checkout-summary"><h3 class="h3">Vaša porudžbina</h3><p class="muted">Broj porudžbine biće dodeljen nakon uspešnog slanja.</p>${entries.map(([sku,q])=>`<div class="order-line"><span>${PRODUCTS[sku].name} × ${q}</span><b>${fmt(PRODUCTS[sku].price*q)}</b></div>`).join('')}<div class="order-line"><span>Dostava</span><b>${fmt(shipping)}</b></div><div class="order-total"><span>Ukupno za plaćanje</span><span>${fmt(total)}</span></div></div>`;
  const address=form.querySelector('[name="Adresa"]'),addressLabel=document.querySelector('[data-address-label]'),addressField=document.querySelector('[data-address-field]'),deliveryRadios=form.querySelectorAll('[name="Nacin isporuke"]'),parcelNote=document.querySelector('[data-parcel-note]');
  function syncDelivery(){const method=form.querySelector('[name="Nacin isporuke"]:checked')?.value||'Dostava na adresu',parcel=method==='Paketomat';if(address){address.required=!parcel;address.placeholder='Ulica i broj';if(parcel)address.value=''}if(addressLabel)addressLabel.textContent='Adresa i broj *';if(addressField)addressField.classList.toggle('hidden',parcel);if(parcelNote)parcelNote.classList.toggle('hidden',!parcel)}
- deliveryRadios.forEach(r=>r.addEventListener('change',syncDelivery));syncDelivery();
+ const shippingTier=()=>form.querySelector('[name="Nacin isporuke"]:checked')?.value==='Paketomat'?'parcel_locker':'address';
+ const trackDelivery=()=>gaPageOnce('shipping_tier:'+shippingTier(),'add_shipping_info',{...checkoutEventParams(c,shipping),shipping_tier:shippingTier()});
+ deliveryRadios.forEach(r=>r.addEventListener('change',()=>{syncDelivery();trackDelivery()}));syncDelivery();
+ form.addEventListener('invalid',()=>gaPageOnce('checkout_validation_error','checkout_validation_error',{stage:'checkout'}),true);
  const button=form.querySelector('[data-order-submit]')||form.querySelector('[type="submit"]'),hint=document.querySelector('[data-checkout-hint]'),status=document.querySelector('[data-order-status]');
  button.textContent='Naruči uz obavezu plaćanja - pouzećem';if(hint)hint.textContent=`Klikom na dugme potvrđujete porudžbinu i obavezu plaćanja ukupnog iznosa ${fmt(total)}. Dostava je ${fmt(shipping)}.`;
  form.addEventListener('submit',async e=>{
@@ -373,18 +450,26 @@ function renderCheckout(){
    const fingerprint=cartFingerprint(entries),submissionId=getSubmissionId(fingerprint),method=form.querySelector('[name="Nacin isporuke"]:checked')?.value||'Dostava na adresu';
    const payload={submissionId,printedReceiptCopy:form.querySelector('[name="printedReceiptCopy"]')?.checked===true,shippingQuote:shipping,customer:{firstName:form.querySelector('[name="Ime"]').value.trim(),lastName:form.querySelector('[name="Prezime"]').value.trim(),email:form.querySelector('[name="email"]').value.trim(),phone:form.querySelector('[name="Telefon"]').value.trim()},delivery:{method,address:method==='Dostava na adresu'?(address?.value.trim()||''):'',postalCode:form.querySelector('[name="Postanski broj"]').value.trim(),city:form.querySelector('[name="Mesto"]').value.trim(),note:form.querySelector('[name="Napomena"]').value.trim()},items:entries.map(([sku,qty])=>({sku,qty}))};
    const attribution=readMarketingAttribution();if(attribution)payload.attribution=attribution;
-   form.dataset.submitting='1';button.disabled=true;const oldText=button.textContent;button.textContent='Porudžbina se šalje…';setOrderStatus(status,'Šaljemo porudžbinu. Molimo sačekajte…','sending');
+   form.dataset.submitting='1';button.disabled=true;
+    if(gaAllowed())try{trackDelivery();gaEvent('checkout_submit',{...checkoutEventParams(c,shipping),shipping_tier:shippingTier()})}catch{}
+    let failureReason='network_or_security';
+    const oldText=button.textContent;button.textContent='Porudžbina se šalje…';setOrderStatus(status,'Šaljemo porudžbinu. Molimo sačekajte…','sending');
    try{
      const response=await fetch(ORDER_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),credentials:'omit'});let data={};try{data=await response.json()}catch(err){}
      if(!response.ok||!data.ok||!data.orderId){
+        failureReason=checkoutFailureReason(data.code,response.status);
        if(['PRODUCT_UNAVAILABLE','SALES_PAUSED','STOCK_UNKNOWN','SHIPPING_QUOTE_CHANGED'].includes(data.code))clearSubmissionId();
        throw new Error(data.error||'Porudžbina nije potvrđena od servera. Molimo pokušajte ponovo.');
      }
      try{sessionStorage.setItem('at_last_order_id',data.orderId)}catch(e){}
-     storePendingPurchase(data,entries);storeMetaPurchase(data,entries);
+     const pendingStored=storePendingPurchase(data,entries);storeMetaPurchase(data,entries);
+      const tracking=pendingStored?trackPendingPurchase(data.orderId):Promise.resolve(false);
      localStorage.removeItem('at_cart');clearSubmissionId();setOrderStatus(status,`Porudžbina ${data.orderId} je uspešno primljena.`,'success-message');
-     window.location.href=`/hvala.html?order=${encodeURIComponent(data.orderId)}`;
-   }catch(err){console.error('Order submit failed',err);setOrderStatus(status,err?.message||'Došlo je do greške. Molimo pokušajte ponovo.','error');form.dataset.submitting='0';button.disabled=false;button.textContent=oldText;}
+      clearSmartCartUsed();
+      // Never block the accepted order on analytics. The thank-you page retries the same transaction ID if the tag callback did not run.
+      if(pendingStored)await Promise.race([tracking,new Promise(resolve=>setTimeout(resolve,800))]);
+      window.location.href=`/hvala.html?order=${encodeURIComponent(data.orderId)}`;
+   }catch(err){gaEvent('checkout_error',{reason:failureReason,stage:'checkout'});console.error('Order submit failed',err);setOrderStatus(status,err?.message||'Došlo je do greške. Molimo pokušajte ponovo.','error');form.dataset.submitting='0';button.disabled=false;button.textContent=oldText;}
  });
 }
 

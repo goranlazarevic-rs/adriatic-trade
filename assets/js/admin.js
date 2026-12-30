@@ -46,7 +46,7 @@
   const attributionLabels={instagram_paid:'Instagram reklama',instagram_organic:'Instagram organski',instagram_unmarked:'Instagram (neoznačeno)',facebook_paid:'Facebook reklama',facebook_organic:'Facebook organski',facebook_unmarked:'Facebook (neoznačeno)',google_paid:'Google reklama',google_organic:'Google organski',google_unmarked:'Google (neoznačeno)',meta_unmarked:'Meta (neoznačeno)',other:'Drugi izvor',direct_unmarked:'Direktno / bez oznake',unknown:'Nepoznat izvor'};
   const attributionSource=o=>Object.hasOwn(attributionLabels,o?.attribution?.source)?o.attribution.source:'unknown';
   const attributionLabel=o=>attributionLabels[attributionSource(o)];
-  function renderMarketingSummary(){
+  function renderMarketingSummary(scope=null){
     const root=document.querySelector('[data-marketing-summary]');if(!root)return;
     const groups=new Map();
     for(const o of orders){
@@ -61,6 +61,49 @@
       groups.set(key,v);
     }
     root.innerHTML=groups.size?`<div class="admin-stock-table-wrap" role="region" aria-label="Izvori porudžbina" tabindex="0"><table class="admin-stock-table"><thead><tr><th>Izvor / kampanja</th><th>Primljeno</th><th>Aktivno</th><th>Isporučeno</th><th>Naplaćeno</th><th>Vraćeno</th><th>Roba aktivnih</th><th>Roba naplaćenih</th></tr></thead><tbody>${[...groups.values()].map(v=>`<tr><th scope="row">${esc(attributionLabels[v.source])}${v.campaign?`<br><small>${esc(v.campaign)}</small>`:''}</th><td>${v.received}</td><td>${v.active}</td><td>${v.delivered}</td><td>${v.paid}</td><td>${v.returned}</td><td>${esc(money(v.goods))}</td><td>${esc(money(v.paidGoods))}</td></tr>`).join('')}</tbody></table></div>`:'<p>Nema porudžbina za izabrani filter.</p>';
+    if(scope)renderCampaignCalculator(root,scope);
+  }
+  // Cost and traffic are explicitly manual, matched to the same full UTC date range and UTM campaign.
+  function campaignKpis(records,source,campaign,visits,spend){
+    const matched=records.filter(o=>attributionSource(o)===source&&String(o.attribution?.campaign||'')===campaign);
+    const active=matched.filter(o=>!['rejected','cancelled'].includes(o.status));
+    const confirmed=active.filter(o=>['confirmed','shipped'].includes(o.status));
+    const paid=active.filter(o=>o.operations?.paymentStatus==='paid'&&!['returned','failed'].includes(o.operations?.fulfillment));
+    const paidGoods=paid.reduce((sum,o)=>sum+(Number(o.goodsTotal)||0),0);
+    const validVisits=Number.isSafeInteger(visits)&&visits>0,validSpend=Number.isFinite(spend)&&spend>0;
+    return {received:matched.length,active:active.length,confirmed:confirmed.length,delivered:active.filter(o=>o.operations?.fulfillment==='delivered').length,paid:paid.length,paidGoods,
+      costPerOrder:validSpend&&matched.length?spend/matched.length:null,
+      costPerPaid:validSpend&&paid.length?spend/paid.length:null,
+      conversion:validVisits?matched.length/visits:null,roas:validSpend?paidGoods/spend:null};
+  }
+  function renderCampaignCalculator(root,scope){
+    if(!root?.querySelector)return;
+    const result=document.querySelector('[data-campaign-calculator]');if(!result)return;
+    if(!scope?.complete){result.innerHTML='<p>Za obračun kampanje izaberite oba datuma u filterima porudžbina, uklonite sve ostale filtere i obezbedite da postoji samo jedna strana rezultata (do 100). Osvežite pregled.</p>';return}
+    result.innerHTML=`<p>Period: <strong>${esc(scope.from)} – ${esc(scope.to)} (UTC)</strong>. Unesite podatke iz Meta/GA izveštaja za isti period i UTM kampanju. Podaci se ne čuvaju i nisu automatski preuzeti.</p>
+    <div class="admin-toolbar-fields campaign-inputs">
+      <div class="field"><label for="campaign-source">Plaćeni izvor</label><select id="campaign-source"><option value="instagram_paid">Instagram reklama</option><option value="facebook_paid">Facebook reklama</option><option value="google_paid">Google reklama</option></select></div>
+      <div class="field"><label for="campaign-name">UTM kampanja (tačna oznaka)</label><input id="campaign-name" maxlength="80" placeholder="cvet_soli_decembar_2026"></div>
+      <div class="field"><label for="campaign-visits">Posete (ručni unos)</label><input id="campaign-visits" type="number" min="1" step="1" inputmode="numeric"></div>
+      <div class="field"><label for="campaign-spend">Trošak reklame u RSD (ručni unos)</label><input id="campaign-spend" type="number" min="0" step="0.01" inputmode="decimal"></div>
+    </div><p><small>Obračun koristi isključivo porudžbine sa eksplicitnom oznakom izabrane plaćene kampanje. Nepoznat ili neoznačen izvor nije pripisan; procena može biti nepotpuna zbog saglasnosti. Vrednost naplaćene robe ne uključuje dostavu i nije dobit. Prikaz se resetuje nakon osvežavanja.</small></p><div data-campaign-results role="status" aria-live="polite"></div>`;
+    const src=result.querySelector('#campaign-source'),name=result.querySelector('#campaign-name'),visits=result.querySelector('#campaign-visits'),spend=result.querySelector('#campaign-spend'),out=result.querySelector('[data-campaign-results]');
+    const calc=()=>{
+      const campaign=name.value.trim().toLowerCase();
+      if(!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(campaign)){out.textContent='Unesite tačnu UTM oznaku kampanje; neoznačene porudžbine nisu deo obračuna.';return}
+      const v=visits.value===''?NaN:Number(visits.value),cost=spend.value===''?NaN:Number(spend.value);
+      const k=campaignKpis(orders,src.value,campaign,v,cost);
+      const number=n=>n===null?'—':new Intl.NumberFormat('sr-RS',{maximumFractionDigits:2}).format(n);
+      out.innerHTML=`<div class="admin-stock-table-wrap" role="region" aria-label="Obračun kampanje" tabindex="0"><table class="admin-stock-table"><tbody>
+      <tr><th>Primljeno / aktivno / potvrđeno ili poslato</th><td>${k.received} / ${k.active} / ${k.confirmed}</td></tr>
+      <tr><th>Isporučeno / naplaćeno</th><td>${k.delivered} / ${k.paid}</td></tr>
+      <tr><th>Naplaćena roba bez dostave</th><td>${esc(money(k.paidGoods))}</td></tr>
+      <tr><th>Primljene porudžbine / posete (približno)</th><td>${k.conversion===null?'—':esc(number(k.conversion*100)+'%')}</td></tr>
+      <tr><th>Trošak po primljenoj / naplaćenoj porudžbini</th><td>${k.costPerOrder===null?'—':esc(number(k.costPerOrder)+' RSD')} / ${k.costPerPaid===null?'—':esc(number(k.costPerPaid)+' RSD')}</td></tr>
+      <tr><th>ROAS na naplaćenoj robi</th><td>${k.roas===null?'—':esc(number(k.roas)+'×')}</td></tr></tbody></table></div>`;
+    };
+    for(const input of [src,name,visits,spend])input.addEventListener('input',calc);
+    calc();
   }
   const chip=s=>`<span class="status-chip status-${esc(s)}">${esc(statusLabel(s))}</span>`;
 
@@ -188,6 +231,7 @@
     document.querySelector('[data-export]').disabled=true;
     document.querySelector('[data-order-pagination]').hidden=true;
     const marketingSummary=document.querySelector('[data-marketing-summary]');if(marketingSummary)marketingSummary.textContent='Učitavanje…';
+    const campaignCalculator=document.querySelector('[data-campaign-calculator]');if(campaignCalculator)campaignCalculator.textContent='Učitavanje…';
     try{
       const data=await api('/admin/orders?'+params.toString());
       if(request!==listRequest||!token)return;
@@ -205,10 +249,12 @@
       document.querySelector('[data-sales-summary]').textContent='Na prikazanoj strani: '+orders.length+' · Aktivne: '+active.length+' · Vrednost robe: '+money(active.reduce((n,o)=>n+o.goodsTotal,0))+' · Naplaćeno (sa dostavom): '+money(orders.filter(o=>o.operations.paymentStatus==='paid').reduce((n,o)=>n+o.total,0))+(hasMore?' · Postoje dodatne strane.':'');
       // Keep the selected order open after its status changes and it leaves a work queue.
       if(resetSelection&&selectedId&&!orders.some(o=>o.id===selectedId)&&!dirtyOrder&&!detail.classList.contains('admin-busy'))resetDetail();
-      renderList();renderMarketingSummary();
+      const from=params.get('from'),to=params.get('to');
+      const complete=Boolean(from&&to&&from<=to&&data.listingVersion===2&&!hasMore&&pageOffset===0&&!['status','view','source','ops','q','attention'].some(k=>params.has(k)));
+      renderList();renderMarketingSummary({from,to,complete});
       if(selectFirst&&orders[0]&&!dirtyOrder&&!detail.classList.contains('admin-busy'))await openOrder(orders[0].id);
       try{await loadOperationsOverview();}catch(err){if(request===listRequest)document.querySelector('[data-attention-cards]').textContent='Radne liste nisu učitane. Osvežite pregled.';}
-    }catch(err){if(token&&request===listRequest){orders=[];hasMore=false;count.textContent='0';list.innerHTML=`<div class="admin-empty">${esc(err.message)}</div>`;if(marketingSummary)marketingSummary.textContent='Pregled nije dostupan.';}}
+    }catch(err){if(token&&request===listRequest){orders=[];hasMore=false;count.textContent='0';list.innerHTML=`<div class="admin-empty">${esc(err.message)}</div>`;if(marketingSummary)marketingSummary.textContent='Pregled nije dostupan.';if(campaignCalculator)campaignCalculator.textContent='Obračun nije dostupan.';}}
   }
   function fulfillmentLabel(o){
     if(['rejected','cancelled'].includes(o.status))return statusLabel(o.status);
