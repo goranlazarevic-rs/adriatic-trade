@@ -156,9 +156,19 @@ jobs:
           npx --yes wrangler@4 deploy --config wrangler.web.json
           PREVIEW=$(python3 ops/hosting.py preview-url)
           echo "Hosting preview: $PREVIEW"
-          curl --fail --silent --show-error "$PREVIEW/hosting-status.json" | jq -e --arg sha "$GITHUB_SHA" '.service=="adriatic-trade-web" and .revision==$sha'
-          curl --fail --silent --show-error "$PREVIEW/" | grep -q 'Adriatic'
-          curl --fail --silent --show-error "$PREVIEW/admin.html" | grep -q 'data-admin-login-form'
+          ready=false
+          for attempt in {1..12}; do
+            if curl --fail --silent --show-error --max-time 10 "$PREVIEW/hosting-status.json" | jq -e --arg sha "$GITHUB_SHA" '.service=="adriatic-trade-web" and .revision==$sha'; then
+              ready=true
+              break
+            fi
+            sleep 5
+          done
+          test "$ready" = true
+          curl --fail --silent --show-error --max-time 15 "$PREVIEW/" -o "$RUNNER_TEMP/hosting-index.html"
+          curl --fail --silent --show-error --max-time 15 "$PREVIEW/admin.html" -o "$RUNNER_TEMP/hosting-admin.html"
+          grep -q 'Adriatic' "$RUNNER_TEMP/hosting-index.html"
+          grep -q 'data-admin-login-form' "$RUNNER_TEMP/hosting-admin.html"
       - name: Recheck approved revision immediately before cutover
         if: env.TASK == 'hosting-cutover'
         env:
@@ -177,6 +187,12 @@ jobs:
             python3 ops/hosting.py rollback
             exit 1
           fi
+      - name: Verify deployed public storefront on both custom domains
+        env:
+          STOREFRONT_EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          node --test tests/public-storefront-verification.mjs
+          node scripts/verify-public-storefront.mjs
       - name: Save DNS recovery metadata
         if: always() && env.TASK == 'hosting-cutover'
         uses: actions/upload-artifact@v4
