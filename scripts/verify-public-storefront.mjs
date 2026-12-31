@@ -24,13 +24,22 @@ async function get(url, fetcher) {
   return {body: Buffer.from(await response.arrayBuffer()), cache: response.headers.get('cf-cache-status') || 'unknown'};
 }
 
-export async function verify({origins = sites, fetcher = fetch, root = '.'} = {}) {
+export async function verify({origins = sites, fetcher = fetch, root = '.', revision = process.env.STOREFRONT_EXPECTED_SHA || ''} = {}) {
   const expected = await Promise.all(pages.map(async ([page, script]) => ({
     page, script,
     reference: scriptReference(await readFile(root + '/' + page, 'utf8'), script),
     digest: hash(await readFile(root + '/assets/js/' + script))
   })));
   const errors = [];
+  if (revision) {
+    await Promise.all(origins.map(async origin => {
+      try {
+        const status = await get(origin + '/hosting-status.json', fetcher);
+        const actual = JSON.parse(status.body.toString());
+        if (actual.service !== 'adriatic-trade-web' || actual.revision !== revision || actual.hosting !== 'cloudflare-workers-assets') throw new Error('Expected web revision ' + revision + ', got ' + actual.revision + ' (CF cache: ' + status.cache + ')');
+      } catch (error) { errors.push(origin + '/hosting-status.json: ' + error.message); }
+    }));
+  }
   await Promise.all(origins.flatMap(origin => expected.map(async item => {
     const address = origin + '/' + item.page;
     try {
