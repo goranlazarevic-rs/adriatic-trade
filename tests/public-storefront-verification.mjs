@@ -23,7 +23,9 @@ test('matches expected assets, rejects stale HTML and stale JS even with new que
     const fetcher = async url => new Response(expected.get(url) ?? '', {
       status: expected.has(url) ? 200 : 404, headers: {'cf-cache-status':'HIT'}
     });
-    await verify({origins:[origin], root, fetcher});
+    expected.set(origin + '/hosting-status.json', JSON.stringify({service:'adriatic-trade-web', hosting:'cloudflare-workers-assets', revision:'current'}));
+    await verify({origins:[origin], root, fetcher, revision:'current'});
+    await assert.rejects(verify({origins:[origin], root, fetcher, revision:'different'}), /Expected web revision different, got current/);
     expected.set(origin + '/checkout.html', '<script src="/assets/js/main.js?v=old"></script>');
     await assert.rejects(verify({origins:[origin], root, fetcher}), /Expected .*v=new, got .*v=old/);
     expected.set(origin + '/checkout.html', '<script src="/assets/js/main.js?v=new"></script>');
