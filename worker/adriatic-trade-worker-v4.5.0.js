@@ -426,7 +426,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_courier_export_batch ON courier_export_orders(batch_id)').run();
   if (url.pathname === '/admin/probe-orders' || url.pathname.startsWith('/admin/probe-orders/')) return mmHandleProbeOrder(request,env,url,origin);
   const excludeLocal="NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type IN ('local_delivery_approved','local_pickup_approved'))";
-  const exportReady=excludeLocal+" AND orders.status='confirmed' AND json_extract(order_operations.data_json,'$.fulfillment')='ready' AND NOT EXISTS(SELECT 1 FROM courier_export_orders WHERE order_id=orders.id)";
+  const exportReady=excludeLocal+" AND trim(COALESCE(orders.address,''))<>'' AND orders.status='confirmed' AND json_extract(order_operations.data_json,'$.fulfillment')='ready' AND NOT EXISTS(SELECT 1 FROM courier_export_orders WHERE order_id=orders.id)";
   if(request.method==='GET' && url.pathname==='/admin/attention') {
     const result=await env.DB.prepare(`SELECT
       COALESCE(SUM(orders.status='new'),0) AS newOrders,
@@ -492,7 +492,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     }
     const attention=url.searchParams.get('attention');
     const actions={new:"orders.status='new'",prepare:"orders.status='confirmed' AND COALESCE(json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.fulfillment'),'pending')='pending'",export:"orders.status='confirmed' AND json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.fulfillment')='ready' AND NOT EXISTS(SELECT 1 FROM courier_export_orders WHERE order_id=orders.id)",unpaid:"orders.status='shipped' AND COALESCE(json_extract((SELECT data_json FROM order_operations WHERE order_id=orders.id),'$.paymentStatus'),'unpaid')='unpaid'"};
-    if(actions[attention])conditions.push(attention==='export'?`(${actions[attention]}) AND ${excludeLocal}`:actions[attention]);
+    if(actions[attention])conditions.push(attention==='export'?`(${actions[attention]}) AND ${excludeLocal} AND trim(COALESCE(orders.address,''))<>''`:actions[attention]);
     // Read-only listing filters, evaluated before LIMIT. Match rowToOrder's legacy
     // defaults and shipped_at reconciliation; never rewrite operational data.
     const opsJson="(SELECT data_json FROM order_operations WHERE order_id=orders.id)";
@@ -530,7 +530,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
     return json({ ok: true, orders: rows.slice(0,limit).map(rowToOrder), listingVersion:2, hasMore:rows.length>limit, offset }, 200, origin);
   }
 
-  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|ips-qr-resend|email-retry|minimax-draft|minimax-sale-draft|fiscal-import|fiscal|fiscal-review))?$/);
+  const match = url.pathname.match(/^\/admin\/orders\/([^/]+)(?:\/(confirm|ship|reject|cancel|receipt|operations|local-delivery|local-payment|local-schedule|local-delivered|ips-qr|ips-qr-resend|email-retry|minimax-draft|minimax-sale-draft|fiscal-import|fiscal|fiscal-review|delivery-address))?$/);
   if (!match) return json({ ok: false, error: "Not found" }, 404, origin);
 
   const orderId = decodeURIComponent(match[1]);
@@ -549,6 +549,27 @@ async function handleAdmin(request, env, url, origin, ctx) {
   if (action === "fiscal") return handleFiscal(request,env,order,origin);
   if (action === "fiscal-review") return handleFiscalReview(request,env,order,origin);
   if(firstSaleEnabled(env)&&order.fiscalControl?.sale&&request.method==='POST'&&action==='local-payment')return json({ok:false,error:'Način plaćanja je vezan za evidentirani fiskalni račun. Potrebna je provera pre izmene.'},409,origin);
+
+  // One-time completion of a legacy incomplete courier order. Never overwrite a saved address.
+  if (request.method === "POST" && action === "delivery-address") {
+    if (!['new','confirmed'].includes(order.status) || isApprovedLocalDelivery(order) ||
+        order.delivery.method !== 'Paketomat' || clean(order.delivery.address,140) ||
+        !['pending','ready'].includes(order.operations.fulfillment)) {
+      return json({ok:false,error:'Dopuna je dostupna samo za neotpremljenu porudžbinu za paketomat bez adrese.'},409,origin);
+    }
+    let body; try { body=await request.json(); } catch { return json({ok:false,error:'Neispravan zahtev.'},400,origin); }
+    const address=typeof body?.address==='string' ? clean(body.address,140) : '';
+    if(!address || body?.confirmedByCustomer!==true) return json({ok:false,error:'Unesite adresu koju je kupac potvrdio.'},400,origin);
+    const now=new Date().toISOString();
+    const results=await env.DB.batch([
+      env.DB.prepare("UPDATE orders SET address=?, updated_at=? WHERE id=? AND status IN ('new','confirmed') AND delivery_method='Paketomat' AND trim(COALESCE(address,''))='' AND (shipped_at IS NULL OR shipped_at='') AND EXISTS(SELECT 1 FROM order_operations WHERE order_id=orders.id AND revision=? AND COALESCE(json_extract(data_json,'$.fulfillment'),'pending') IN ('pending','ready')) AND NOT EXISTS(SELECT 1 FROM courier_export_orders WHERE order_id=orders.id) AND NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=orders.id AND event_type IN ('local_delivery_approved','local_pickup_approved'))")
+        .bind(address,now,order.id,order.operationsRevision),
+      env.DB.prepare("INSERT INTO order_events(order_id,event_type,note,created_at) SELECT ?, 'delivery_address_completed', ?, ? WHERE changes()=1")
+        .bind(order.id,'Administrator · Dopunjena adresa koju je potvrdio kupac.',now)
+    ]);
+    if(!results[0].meta.changes) return json({ok:false,error:'Dopuna nije moguća. Osvežite porudžbinu i proverite da li je već izvezena za kurira.'},409,origin);
+    return json({ok:true,order:await getOrderById(env.DB,order.id,env)},200,origin);
+  }
 
   if (request.method === "POST" && action === "email-retry") {
     await env.DB.prepare("UPDATE notification_outbox SET status='pending', next_attempt_at=?, attempts=0 WHERE order_id=? AND status='attention' AND (first_attempt_at IS NULL OR first_attempt_at>?)")
@@ -898,6 +919,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
       return notificationResponse(env, order.id, origin, true);
     }
 
+    if (!isApprovedLocalDelivery(order) && !clean(order.delivery.address,140)) return json({ok:false,error:"Pre potvrde dopunite adresu kupca."},409,origin);
     const attachments = [
       { path: LEGAL_NOTICE_URL, filename: "Adriatic-Trade-Obavestenje-o-prodaji-na-daljinu.pdf" },
       { path: WITHDRAWAL_FORM_URL, filename: "Adriatic-Trade-Obrazac-za-odustanak.pdf" }
@@ -1027,6 +1049,7 @@ async function handleAdmin(request, env, url, origin, ctx) {
       return json({ ok: false, error: "Prvo potvrdite porudžbinu." }, 409, origin);
     }
 
+    if (!clean(order.delivery.address,140)) return json({ok:false,error:"Pre predaje kuriru dopunite adresu kupca."},409,origin);
     const contentType = request.headers.get("Content-Type") || "";
     if (!contentType.includes("multipart/form-data")) {
       return json({ ok: false, error: "Očekivan je formular za slanje porudžbine." }, 415, origin);
@@ -1802,7 +1825,7 @@ function customerDeliveryBlock(order) {
   const pickup = isApprovedLocalPickup(order);
   const deliveryText = pickup ? "Preuzimanje u Novom Sadu. Tačan termin i mesto dogovaramo sa vama; porudžbina neće biti poslata kurirskom službom." : order.delivery.method === "Dostava na adresu"
     ? `${escapeHtml(order.delivery.address)}, ${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}`
-    : `Paketomat · ${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}. Kurirska služba može poslati SMS/Viber poruku ili link za izbor dostupne lokacije.`;
+    : `${order.delivery.address ? escapeHtml(order.delivery.address)+", " : ""}${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}. Želja za paketomatom: kurirska služba može poslati SMS/Viber poruku ili link za naknadni izbor dostupne lokacije.`;
 
   return `
     <div style="margin-top:20px;padding:16px 18px;background:#fbfaf7;border:1px solid #e8e3d8;border-radius:12px;color:#4f5c65;font-size:14px;line-height:1.6;">
@@ -2306,7 +2329,7 @@ function validateOrder(body) {
   const city = clean(body?.delivery?.city, 80);
   const note = clean(body?.delivery?.note, 500);
 
-  if (method === 'Dostava na adresu' && !address) return fail("Unesite adresu dostave.");
+  if (typeof body?.delivery?.address !== 'string' || !address) return fail("Unesite ulicu i kućni broj za dostavu.");
   if (!/^\d{5}$/.test(postalCode)) return fail("Poštanski broj mora imati 5 cifara.");
   if (!city) return fail("Unesite mesto.");
 
@@ -2427,7 +2450,7 @@ function businessEmailHtml(order) {
       ${infoBlock("Email", order.customer.email, `mailto:${order.customer.email}`)}
       ${infoBlock("Telefon", order.customer.phone, `tel:${order.customer.phone.replace(/\s+/g, '')}`)}
       ${infoBlock("Način isporuke", order.delivery.method)}
-      ${order.delivery.method === 'Dostava na adresu' ? infoBlock("Adresa", order.delivery.address) : ''}
+      ${infoBlock("Adresa", order.delivery.address || "Nedostaje adresa")}${order.delivery.method === 'Paketomat' ? infoBlock("Preferencija", "Naknadni izbor paketomata, ako je dostupan.") : ''}
       ${infoBlock("Mesto", `${order.delivery.postalCode} ${order.delivery.city}`)}
       ${receiptNotice(order)}
       ${infoBlock("Napomena", order.delivery.note || "—")}
@@ -2466,7 +2489,7 @@ function customerEmailHtml(order) {
       <strong style="color:#10283d;">Isporuka: ${escapeHtml(order.delivery.method)}</strong><br>
       ${order.delivery.method === 'Dostava na adresu'
         ? `${escapeHtml(order.delivery.address)}, ${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}`
-        : `Paketomat · ${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}. Kurirska služba može poslati SMS/Viber poruku ili link za izbor dostupne lokacije.`}
+        : `${order.delivery.address ? escapeHtml(order.delivery.address)+", " : ""}${escapeHtml(order.delivery.postalCode)} ${escapeHtml(order.delivery.city)}. Želja za paketomatom: kurirska služba može poslati SMS/Viber poruku ili link za naknadni izbor dostupne lokacije.`}
     </div>
 
     <p style="margin:24px 0 0;color:#69747c;line-height:1.6;font-size:13px;">Ako imate pitanje u vezi sa porudžbinom, odgovorite na ovaj email ili pišite na <a href="mailto:${WEBSHOP_EMAIL}" style="color:#0e3f67;">${WEBSHOP_EMAIL}</a>.</p>

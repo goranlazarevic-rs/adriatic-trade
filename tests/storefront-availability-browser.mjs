@@ -124,6 +124,18 @@ try{
   for(const [field,value] of Object.entries({'Ime':'Test','Prezime':'Kupac','email':'test@example.com','Telefon':'060000000','Adresa':'Test 1','Postanski broj':'21000','Mesto':'Novi Sad'})){
    await form.locator('[name="'+field+'"]').fill(value);
   }
+  const address=form.locator('[name="Adresa"]');
+  await form.locator('[name="Nacin isporuke"][value="Paketomat"]').check();
+  assert.equal(await address.isVisible(),true);
+  assert.equal(await address.inputValue(),'Test 1');
+  assert.equal(await address.evaluate(el=>el.required),true);
+  await address.fill('');
+  assert.equal(await address.evaluate(el=>el.validity.valueMissing),true);
+  await address.fill('Test 1');
+  await form.locator('[name="Nacin isporuke"][value="Dostava na adresu"]').check();
+  assert.equal(await address.inputValue(),'Test 1');
+  await form.locator('[name="Nacin isporuke"][value="Paketomat"]').check();
+  assert.equal(await address.inputValue(),'Test 1');
   const copy=form.getByRole('checkbox',{name:/Želim i štampanu kopiju/});
   assert.equal(await copy.isChecked(),false);
   assert.equal(await copy.evaluate(el=>el.required),false);
@@ -142,9 +154,11 @@ try{
   assert.doesNotMatch(JSON.stringify(events),/test@example\.com|060000000|Test 1/);
   await page.reload();
   assert.equal((await gaEvents()).filter(e=>e.name==='purchase').length,1);
-  const orders=h.sql.prepare('SELECT shipping,total FROM orders').all();
+  const orders=h.sql.prepare('SELECT shipping,total,address,delivery_method FROM orders').all();
   assert.equal(orders.length,1);
   assert.equal(orders[0].shipping,438);
+  assert.equal(orders[0].delivery_method,'Paketomat');
+  assert.equal(orders[0].address,'Test 1');
   assert.equal(orders[0].total,2137);
   assert.equal(h.state.emails.length,2);
   assert.equal(h.sql.prepare("SELECT note FROM order_events WHERE event_type='receipt_delivery'").get().note,

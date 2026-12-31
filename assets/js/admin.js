@@ -358,13 +358,15 @@
     const securityEvent=[...(o.events||[])].reverse().find(e=>e.event_type==='security_flag');
     const securityWarning=securityEvent?`<div class="admin-security-warning"><strong>⚠ Proverite porudžbinu pre potvrde</strong><span>${esc(securityEvent.note||'Automatska kontrola je označila porudžbinu za dodatnu proveru.')}</span></div>`:'';
     const events=(o.events||[]).map(e=>`<div class="admin-event ${e.event_type==='security_flag'?'admin-event-security':''}"><strong>${esc(eventTitle(e.event_type))}</strong>${e.note?`<div>${esc(eventNote(e))}</div>`:''}<time>${esc(dt(e.created_at))}</time></div>`).join('')||'<div class="muted">Nema događaja.</div>';
-    const address=o.delivery.method==='Dostava na adresu'?`${o.delivery.address}, ${o.delivery.postalCode} ${o.delivery.city}`:`Paketomat · ${o.delivery.postalCode} ${o.delivery.city}`;
+    const address=`${o.delivery.address||'Nedostaje ulica i broj'}, ${o.delivery.postalCode} ${o.delivery.city}`;
+    const missingAddress=!String(o.delivery.address||'').trim();
     let actions='',localPreparation='';
     const pickupApproved=(o.events||[]).some(e=>e.event_type==='local_pickup_approved');
     const pickupEligible=o.status==='new'&&['Dostava na adresu','Paketomat'].includes(o.delivery.method)&&o.shipping>0&&o.operations.paymentStatus==='unpaid'&&!o.fiscalControl?.sale;
     const localDeliveryEligible=pickupEligible&&o.delivery.method==='Dostava na adresu'&&String(o.delivery.city||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase()==='novi sad'&&o.shipping>0;
     const localApproved=pickupApproved||(o.events||[]).some(e=>e.event_type==='local_delivery_approved');
-    const courierPrintEligible=o.status==='confirmed'&&!localApproved&&o.courier!=='Lična dostava'&&o.payment==='Pouzećem'&&['Dostava na adresu','Paketomat'].includes(o.delivery.method)&&['unpaid','paid'].includes(o.operations.paymentStatus)&&!['returned','failed','delivered','shipped'].includes(o.operations.fulfillment);
+    const canCompleteAddress=missingAddress&&!localApproved&&o.delivery.method==='Paketomat'&&['new','confirmed'].includes(o.status)&&['pending','ready'].includes(o.operations.fulfillment);
+    const courierPrintEligible=!missingAddress&&o.status==='confirmed'&&!localApproved&&o.courier!=='Lična dostava'&&o.payment==='Pouzećem'&&['Dostava na adresu','Paketomat'].includes(o.delivery.method)&&['unpaid','paid'].includes(o.operations.paymentStatus)&&!['returned','failed','delivered','shipped'].includes(o.operations.fulfillment);
     const ipsAtHandover=o.payment===LOCAL_IPS_AT_HANDOVER;
     const ipsPayment=LOCAL_IPS_PAYMENTS.includes(o.payment);
     const bankPayment=o.payment===LOCAL_BANK_PAYMENT;
@@ -414,18 +416,18 @@
     if(o.status==='cancelled')actions=`<div class="admin-actions admin-terminal-action"><h3>Porudžbina je otkazana</h3><p>${esc(lastDecisionNote(o,'cancelled')||'Obaveštenje kupcu je evidentirano. Porudžbina ostaje sačuvana u evidenciji.')}</p></div>`;
 
     const customerSummary=`<div class="admin-detail-grid"><div class="admin-box"><h3>Kupac</h3><div class="admin-info">${row('Ime',o.customer.firstName+' '+o.customer.lastName)}${rowLink('Email','mailto:'+o.customer.email,o.customer.email)}${rowLink('Telefon','tel:'+o.customer.phone.replace(/\s+/g,''),o.customer.phone)}</div></div>
-      <div class="admin-box"><h3>Isporuka</h3><div class="admin-info">${row('Način',pickupApproved?'Lično preuzimanje u Novom Sadu':o.delivery.method)}${row(pickupApproved?'Izvorna adresa / lokacija kupca':'Adresa',address)}${pickupApproved?row('Mesto preuzimanja',o.operations?.localDelivery?.location||'Dogovoriti u Novom Sadu'):''}${o.printedReceiptCopy==null?'':row('Fiskalni račun',o.printedReceiptCopy?'E-mail i štampana kopija':'E-mail')}${row('Napomena',o.delivery.note||'—')}${row('Plaćanje',o.payment||'Pouzećem')}${row('Izvor porudžbine',attributionLabel(o))}${o.attribution?.campaign?row('Kampanja',o.attribution.campaign):''}</div></div></div>
+      <div class="admin-box"><h3>Isporuka</h3><div class="admin-info">${row('Način',pickupApproved?'Lično preuzimanje u Novom Sadu':o.delivery.method==='Paketomat'?'Paketomat (naknadni izbor)':o.delivery.method)}${row(pickupApproved?'Izvorna adresa / lokacija kupca':'Adresa',address)}${pickupApproved?row('Mesto preuzimanja',o.operations?.localDelivery?.location||'Dogovoriti u Novom Sadu'):''}${o.printedReceiptCopy==null?'':row('Fiskalni račun',o.printedReceiptCopy?'E-mail i štampana kopija':'E-mail')}${row('Napomena',o.delivery.note||'—')}${row('Plaćanje',o.payment||'Pouzećem')}${row('Izvor porudžbine',attributionLabel(o))}${o.attribution?.campaign?row('Kampanja',o.attribution.campaign):''}</div></div></div>
       <div class="admin-items"><div class="admin-item admin-item-head"><div>Proizvod</div><div>Kol.</div><div>Iznos</div></div>${items}</div>
       <div class="admin-totals"><div class="admin-total-row"><span>Vrednost robe</span><strong>${esc(money(o.goodsTotal))}</strong></div><div class="admin-total-row"><span>Dostava</span><strong>${o.shipping===0?'Besplatna':esc(money(o.shipping))}</strong></div><div class="admin-total-row final"><span>Ukupno</span><span>${esc(money(o.total))}</span></div></div>`;
     const dispatchPanel=`<section class="admin-box">
         <h3>Otpremnica</h3>
         <div class="admin-ship-form">
           <label class="field wide">Mesto otpreme <input type="text" value="${esc(DISPATCH_ORIGIN)}" maxlength="160" data-dispatch-origin></label>
-          ${!pickupApproved&&o.delivery.method==='Paketomat'&&!o.delivery.address?`<label class="field wide">Lokacija paketomata <input type="text" maxlength="160" data-dispatch-locker></label>`:''}
+          ${missingAddress&&!localApproved?'<p class="notice wide">Pre pripreme dokumenata dopunite adresu kupca.</p>':''}
           ${courierPrintEligible?`<label class="field">Izmerena masa sa ambalažom (kg) <input type="number" min="0.001" max="999" step="0.001" inputmode="decimal" data-courier-gross placeholder="Izmeriti ili ostaviti prazno"></label>
           <label class="field">Broj paketa <input type="number" min="1" max="99" step="1" value="1" data-courier-parcels></label>`:''}
-          <div class="wide admin-action-row"><button class="btn btn-secondary" type="button" data-dispatch-note>Štampaj otpremnicu</button>${courierPrintEligible?'<button class="btn btn-secondary" type="button" data-courier-handover>Štampaj podatke za kurirsku službu</button>':''}</div>
-          ${!pickupApproved&&!localApproved&&!['rejected','cancelled'].includes(o.status)?'<div class="wide"><label>Format adresne nalepnice <select data-label-size><option value="100x150">100 × 150 mm</option><option value="80x100">80 × 100 mm</option></select></label> <button class="btn btn-secondary" type="button" data-print-label>Štampaj adresnu nalepnicu</button></div>':''}
+          <div class="wide admin-action-row"><button class="btn btn-secondary" type="button" data-dispatch-note ${missingAddress&&!localApproved?'disabled':''}>Štampaj otpremnicu</button>${courierPrintEligible?'<button class="btn btn-secondary" type="button" data-courier-handover>Štampaj podatke za kurirsku službu</button>':''}</div>
+          ${!missingAddress&&!pickupApproved&&!localApproved&&!['rejected','cancelled'].includes(o.status)?'<div class="wide"><label>Format adresne nalepnice <select data-label-size><option value="100x150">100 × 150 mm</option><option value="80x100">80 × 100 mm</option></select></label> <button class="btn btn-secondary" type="button" data-print-label>Štampaj adresnu nalepnicu</button></div>':''}
           ${courierPrintEligible?'<p class="wide">Podaci za kurira mogu se štampati pre izdavanja računa. Štampa ne menja status porudžbine i ne prijavljuje pošiljku.</p>':''}
         </div>
       </section>`;
@@ -449,6 +451,7 @@
       <p class="notice" data-order-outside ${orders.some(x=>x.id===o.id)?'hidden':''}>Porudžbina više nije u trenutnom prikazu liste. Možete nastaviti njenu obradu.</p>
       <div class="order-overview-strip"><div><span>Isporuka</span><strong>${esc(fulfillmentLabel(o))}</strong></div><div><span>Način plaćanja</span><strong>${esc(o.payment||'Pouzećem')}</strong></div>${o.trackingNumber&&o.courier!=='Lična dostava'?`<div><span>Kurirska pošiljka</span><strong>${esc(o.courier||'Kurir')} · ${esc(o.trackingNumber)}</strong></div>`:''}</div>
       ${securityWarning}
+      ${canCompleteAddress?`<div class="notice"><b>Nedostaje adresa kupca.</b><form data-complete-address class="admin-ship-form"><label class="field wide">Ulica i broj *<input name="address" required maxlength="140" placeholder="Adresa koju je kupac potvrdio"></label><label class="checkbox wide"><input name="verified" type="checkbox" required><span>Kupac je potvrdio navedenu adresu.</span></label><button class="btn btn-primary wide" type="submit">Sačuvaj adresu</button></form></div>`:''}
       ${(o.notifications||[]).length?`<div class="notice"><b>Slanje emaila nije potvrđeno.</b><p>Izmena porudžbine je sačuvana. ${(o.notifications||[]).some(n=>n.status==='attention')?'Potrebna je provera email servisa; ne ponavljajte izmenu porudžbine.':'Slanje će se automatski ponoviti.'}</p><button class="btn btn-secondary" type="button" data-email-retry>Proveri i ponovi slanje</button></div>`:''}
       ${o.minimax?.enabled?customerSummary+dispatchPanel+fiscalContent+history:workflowNavigation(state)+workflowSection(state,1,step1)+workflowSection(state,2,step2)+workflowSection(state,3,archiveNote+fiscalContent)+workflowSection(state,4,step4)+workflowSection(state,5,step5)+history}
       ${o.status==='confirmed'&&!o.minimax?.enabled?'<details class="order-secondary-actions"><summary>Ostale radnje</summary><button class="btn btn-danger-outline" type="button" data-cancel>Otkaži porudžbinu</button></details>':''}
@@ -476,6 +479,13 @@
     detail.querySelector('[data-early-payment]')?.addEventListener('click',()=>openPaymentDialog(o));
     for(const type of ['input','change'])detail.querySelector('.admin-detail-body')?.addEventListener(type,e=>{if(e.target.matches('input:not([type=hidden]),select,textarea'))dirtyOrder=true;});
     detail.querySelector('[data-email-retry]')?.addEventListener('click',async()=>{setBusy(detail,true);try{const data=await api('/admin/orders/'+encodeURIComponent(o.id)+'/email-retry',{method:'POST'});renderDetail(data.order);notify(data.warning||'Obaveštenja su predata email servisu.',data.emailPending?'':'success')}catch(err){notify(err.message)}finally{setBusy(detail,false)}});
+    detail.querySelector('[data-complete-address]')?.addEventListener('submit',async e=>{
+      e.preventDefault();const form=e.currentTarget;
+      const address=form.elements.address.value.trim();
+      if(!address||!form.elements.verified.checked)return;
+      setBusy(detail,true);
+      try{const data=await api('/admin/orders/'+encodeURIComponent(o.id)+'/delivery-address',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address,confirmedByCustomer:true})});await loadOrders();renderDetail(data.order);notify('Adresa kupca je sačuvana.','success')}catch(err){notify(err.message)}finally{setBusy(detail,false)}
+    });
     detail.querySelector('[data-print-label]')?.addEventListener('click',()=>printLabel(o));
     detail.querySelector('[data-dispatch-note]')?.addEventListener('click',event=>printDispatchNote(o,event.currentTarget));
     detail.querySelector('[data-courier-handover]')?.addEventListener('click',event=>printCourierHandover(o,event.currentTarget));
@@ -662,7 +672,7 @@
 
   function row(label,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`}
   function rowLink(label,href,value){return `<div class="admin-info-row"><span>${esc(label)}</span><strong><a class="admin-link" href="${esc(href)}">${esc(value)}</a></strong></div>`}
-  function eventTitle(v){return ({created:'Kreirana',receipt_delivery:'Dostava fiskalnog računa',marketing_attribution:'Izvor porudžbine',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_pickup_approved:'Odobreno lično preuzimanje u Novom Sadu',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',ips_qr_resend_requested:'Ponovno slanje IPS QR koda',ips_qr_resend_skipped:'Slanje IPS QR koda obustavljeno',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
+  function eventTitle(v){return ({created:'Kreirana',delivery_address_completed:'Dopunjena adresa kupca',receipt_delivery:'Dostava fiskalnog računa',marketing_attribution:'Izvor porudžbine',confirmed:'Potvrđena',shipped:'Poslata',rejected:'Odbijena',cancelled:'Otkazana',minimax_sale_draft_deleted:'Nacrt obrisan',security_flag:'Bezbednosni signal',courier_export:'Izvezeno za kurira',local_delivery_approved:'Odobrena lokalna dostava',local_pickup_approved:'Odobreno lično preuzimanje u Novom Sadu',local_payment_changed:'Promenjen način plaćanja',local_delivery_scheduled:'Dogovoren termin lične isporuke',ips_qr_resend_requested:'Ponovno slanje IPS QR koda',ips_qr_resend_skipped:'Slanje IPS QR koda obustavljeno',email_sent:'Email prihvaćen za slanje',local_delivery_delivered:'Lično isporučena'}[v]||v)}
 
   function lastDecisionNote(o,type){
     const ev=[...(o.events||[])].reverse().find(e=>e.event_type===type);
@@ -932,7 +942,7 @@
     }
     button.disabled=true;
     try{
-      const {createDispatchNote}=await import('/assets/js/admin-dispatch-note.js?v=2');
+      const {createDispatchNote}=await import('/assets/js/admin-dispatch-note.js?v=3');
       const pdf=await createDispatchNote(order,delivery);
       if(preview?.closed)return;
       const url=URL.createObjectURL(pdf);
@@ -977,7 +987,7 @@
     preview.document.body.textContent='Priprema podataka za kurirsku službu…';
     button.disabled=true;
     try{
-      const {courierHandoverHtml}=await import('/assets/js/admin-courier-handover.js?v=1');
+      const {courierHandoverHtml}=await import('/assets/js/admin-courier-handover.js?v=2');
       const html=courierHandoverHtml(order,options);
       if(preview.closed)return;
       preview.document.open();

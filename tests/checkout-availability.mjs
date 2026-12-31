@@ -173,3 +173,28 @@ test('email failure retains the admission; retry sends from original order witho
  const h=setup({quantity:1});h.state.email='error';assert.equal((await call(h)).status,502);assert.equal(count(h),1);assert.equal(remaining(h),0);
  h.sql.exec("UPDATE checkout_intake SET mode='paused'");h.state.email='ok';assert.equal((await call(h)).status,200);assert.equal(remaining(h),0);assert.equal(count(h),1);assert.equal(h.state.emailKeys[0],h.state.emailKeys[1]);
 });
+
+test('locker preference requires address; valid address is persisted and included in both emails',async()=>{
+ const h=setup();
+ for(const address of ['', '   ', null, 123]){
+  const b=body(); b.delivery={...b.delivery,method:'Paketomat',address};
+  const res=await call(h,b);assert.equal(res.status,400);assert.match((await res.json()).error,/ulicu i kućni broj/);
+  noAcceptance(h);assert.equal(remaining(h),20);
+ }
+ const b=body();b.delivery={...b.delivery,method:'Paketomat',address:'Test ulica 12'};
+ assert.equal((await call(h,b)).status,201);
+ assert.equal(h.sql.prepare('SELECT address FROM orders').get().address,'Test ulica 12');
+ assert.equal(remaining(h),19);assert.equal(h.state.emails.length,2);
+ assert.ok(h.state.emails.every(email=>email.html.includes('Test ulica 12')));
+});
+test('administrator can complete a legacy locker address once, without sending email or changing amounts',async()=>{
+ const h=setup(), id=await h.add('AT-20261231-TEST',{local:false});
+ h.sql.prepare("UPDATE orders SET delivery_method='Paketomat',address=NULL WHERE id=?").run(id);
+ assert.equal((await h.call(id,'confirm',{})).status,409);
+ assert.equal((await h.call(id,'delivery-address',{address:'Test ulica 12'})).status,400);
+ assert.equal((await h.call(id,'delivery-address',{address:'Test ulica 12',confirmedByCustomer:true})).status,200);
+ assert.equal((await h.get(id)).delivery.address,'Test ulica 12');
+ assert.equal((await h.call(id,'delivery-address',{address:'Druga 5',confirmedByCustomer:true})).status,409);
+ const o=await h.get(id);assert.equal(o.total,1018);assert.equal(o.status,'new');
+ assert.ok(o.events.some(e=>e.event_type==='delivery_address_completed'));assert.equal(h.state.emails.length,0);
+});

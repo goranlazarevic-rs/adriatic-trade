@@ -36,11 +36,13 @@ test('paid order has zero COD; refunded/local/terminal orders cannot print',()=>
     {...order,courier:'Lična dostava'}, {...order,payment:'Lična dostava — IPS pri preuzimanju'}
   ]){assert.equal(canPrintCourierHandover(o),false);assert.throws(()=>courierHandoverHtml(o,opts));}
 });
-test('locker location validated, existing location preserved, no guessed gross weight',()=>{
+test('locker requires saved customer address, no guessed gross weight',()=>{
   const locker={...order,delivery:{...order.delivery,method:'Paketomat',address:''}};
-  assert.throws(()=>courierHandoverHtml(locker,opts),/paketomata/);
-  assert.match(courierHandoverHtml(locker,{...opts,lockerAddress:'Paketomat kod stanice',grossKg:''}),/Paketomat kod stanice/);
-  assert.match(courierHandoverHtml(locker,{...opts,lockerAddress:'Paketomat kod stanice',grossKg:''}),/izmeriti/);
+  assert.throws(()=>courierHandoverHtml(locker,opts),/adresu kupca/);
+  assert.throws(()=>courierHandoverHtml(locker,{...opts,lockerAddress:'Paketomat kod stanice'}),/adresu kupca/);
+  locker.delivery.address='Test ulica 12';
+  assert.match(courierHandoverHtml(locker,{...opts,grossKg:''}),/Test ulica 12/);
+  assert.match(courierHandoverHtml(locker,{...opts,grossKg:''}),/izmeriti/);
   assert.throws(()=>courierHandoverHtml(order,{...opts,grossKg:'2'}),/manja od neto/);
   assert.throws(()=>courierHandoverHtml(order,{...opts,parcels:'0'}),/broj paketa/);
   assert.throws(()=>courierHandoverHtml({...order,total:1},opts),/iznose/);
