@@ -1,0 +1,38 @@
+name: Verify public storefront after deployment
+
+on:
+  workflow_run:
+    workflows: ["pages build and deployment", "Adriatic Trade Release Gate"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.name == 'pages build and deployment' ||
+      github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    concurrency:
+      group: verify-public-storefront
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Test stale-version detection
+        run: node --test tests/public-storefront-verification.mjs
+      - name: Verify real public checkout and admin asset revisions
+        run: node scripts/verify-public-storefront.mjs
