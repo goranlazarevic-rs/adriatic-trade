@@ -141,7 +141,7 @@ export async function createDispatchNote(order, { origin, lockerAddress, courier
   const local = pickup || order.courier === 'Lična dostava' || order.events?.some(event => event.event_type === 'local_delivery_approved');
   const toLocker = !local && delivery.method === 'Paketomat';
   const localAddress = local && order.operations?.localDelivery?.location;
-  const address = pickup ? localAddress || 'Mesto preuzimanja: dogovoriti u Novom Sadu' : localAddress || delivery.address || (toLocker ? lockerAddress : '');
+  const address = pickup ? localAddress || 'Mesto preuzimanja: dogovoriti u Novom Sadu' : localAddress || delivery.address || '';
   const outgoing = ['rejected', 'cancelled'].includes(order.status) || order.operations?.fulfillment === 'returned';
   const issued = dateFormat.format(order.shippedAt ? new Date(order.shippedAt) : new Date());
 
@@ -162,8 +162,8 @@ export async function createDispatchNote(order, { origin, lockerAddress, courier
   ], left, 58, cardWidth);
   const recipientBottom = block([
     `${customer.firstName ?? ''} ${customer.lastName ?? ''}`,
-    toLocker && 'Paketomat',
-    address || (toLocker && 'Lokacija paketomata: __________________'),
+    toLocker && 'Paketomat (naknadni izbor)',
+    address || (toLocker && 'Adresa kupca nedostaje'),
     pickup ? 'Novi Sad' : `${delivery.postalCode ?? ''} ${delivery.city ?? ''}`,
     customer.phone,
   ], recipientX, 58, cardWidth);

@@ -44,9 +44,9 @@ export function netGrams(items) {
 export function courierHandoverHtml(order,{origin,lockerAddress,grossKg='',parcels='1',courier='',trackingNumber=''}={}) {
   if (!canPrintCourierHandover(order)) throw new Error('Podaci za kurira dostupni su samo za potvrđenu porudžbinu spremnu za kurirsku dostavu.');
   const customer=order.customer||{}, delivery=order.delivery||{};
-  const address=text(delivery.address) || (delivery.method==='Paketomat'?text(lockerAddress):'');
+  const address=text(delivery.address);
   if (!text(origin)) throw new Error('Unesite mesto otpreme.');
-  if (!address) throw new Error('Unesite tačnu lokaciju paketomata pre štampanja.');
+  if (!address) throw new Error('Dopunite adresu kupca pre štampanja.');
   if (![customer.firstName,customer.lastName,customer.phone,delivery.postalCode,delivery.city].every(v=>text(v))) {
     throw new Error('Nedostaju podaci primaoca. Proverite porudžbinu.');
   }
@@ -98,7 +98,7 @@ footer{margin-top:2mm;color:#41535a;font-size:9pt}
 <header><h1>Podaci za kurirsku službu</h1><p><strong>Porudžbina: ${esc(order.id)}</strong> &nbsp; · &nbsp; Datum pripreme: ${esc(date.format(new Date()))}</p></header>
 <div class="columns">
 <section><h2>Pošiljalac</h2><p><strong>${esc(sender.name)}</strong></p><p>${esc(sender.identifiers)}</p><p>Sedište: ${esc(sender.address)}</p><p><strong>Preuzimanje:</strong> ${esc(origin)}</p><p>Telefon: ${esc(sender.phone)}</p><p>${esc(sender.email)}</p></section>
-<section><h2>Primalac</h2><p><strong>${esc(customer.firstName+' '+customer.lastName)}</strong></p><p>${esc(delivery.method)}</p><p>${esc(address)}</p><p>${esc(delivery.postalCode+' '+delivery.city)}</p><p>Telefon: ${esc(customer.phone)}</p></section>
+<section><h2>Primalac</h2><p><strong>${esc(customer.firstName+' '+customer.lastName)}</strong></p><p>${esc(delivery.method==='Paketomat'?'Dostava na adresu · želja za naknadnim preusmeravanjem na paketomat':delivery.method)}</p><p>${esc(address)}</p><p>${esc(delivery.postalCode+' '+delivery.city)}</p><p>Telefon: ${esc(customer.phone)}</p></section>
 </div>
 <section><h2>Otkupnina za celu pošiljku</h2><div class="cod">${esc(money(cod/100))}</div>
 ${cell('Roba',money(goods/100))}${cell('Dostava u porudžbini',money(shipping/100))}${cell('Ukupno potvrđeno',money(total/100))}
